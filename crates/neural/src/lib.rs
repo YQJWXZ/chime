@@ -13,13 +13,13 @@ pub mod transformer;
 pub mod voice_rescue;
 pub mod worker;
 
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use std::{cell::RefCell, path::Path};
 
 use chime_metal::{MetalBi12lModel, MetalEagleHead, MetalLoraRouterHead, MetalSmartPunctHead};
 pub use chime_metal::{MicroLoraTrainConfig, MicroLoraTrainStats};
 use chime_phonetics::{FuzzyConfig, ShuangpinScheme};
+pub use chime_tensor::{CompactVocab, TinyModelBuilder};
 use half::f16;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use crate::{
@@ -30,7 +30,7 @@ pub use crate::{
     pinyin_trie::{ChannelConfig, TokenEdge, TokenPinyinIndex},
     routing::{LoraMountSpec, LoraRouting, SMART_PUNCT_LABELS},
     tier2::{HfBpeTokenizer, Tier2Config, Tier2Reranker},
-    transformer::{ModelConfig, QuantizationConfig, TinyModelBuilder},
+    transformer::{ModelConfig, QuantizationConfig},
     voice_rescue::{TokenSurprisal, VoiceLmRescueRequest, VoiceLmRescueResult, VoiceRescueEdit},
     worker::{
         AsyncRerankHandle, AsyncWakeCallback, GhostJob, GhostResult, RerankJob, RerankResult,
@@ -303,181 +303,6 @@ impl MetalEngineState {
     }
 }
 
-/// Compact vocabulary mapping UTF-8 word/character/subword pieces to token indices
-/// (`0..vocab_size`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompactVocab {
-    pieces: HashMap<String, u32>,
-    unk_token: u32,
-    bos_token: u32,
-}
-
-impl CompactVocab {
-    /// Constructs a vocabulary from an ordered slice of token strings (`[BOS, UNK, ...]`).
-    #[must_use]
-    pub fn from_tokens(tokens: &[String]) -> Self {
-        let mut pieces = HashMap::with_capacity(tokens.len());
-        for (idx, tok) in tokens.iter().enumerate() {
-            if let Ok(id) = u32::try_from(idx) {
-                pieces.insert(tok.clone(), id);
-            }
-        }
-        Self {
-            pieces,
-            bos_token: 0,
-            unk_token: 1.min(u32::try_from(tokens.len().saturating_sub(1)).unwrap_or(0)),
-        }
-    }
-
-    /// Greedy longest-match subword/character tokenizer over `text` (up to 6-char pieces).
-    /// Encodes `text` using canonical BPE merge-rank order (lower token ID = earlier merge) so
-    /// Stage-2 neural scoring sees the exact same subword segmentation as Qwen3 pretraining
-    /// (e.g. `非常好了` -> `["非常", "好了"]` instead of OOD greedy `["非常好", "了"]`, `挺好的` ->
-    /// `["挺", "好的"]`).
-    #[must_use]
-    pub fn encode(&self, text: &str, prepend_bos: bool) -> Vec<u32> {
-        let mut ids = Vec::with_capacity(text.chars().count() + usize::from(prepend_bos));
-        if prepend_bos {
-            ids.push(self.bos_token);
-        }
-        let mut spans: smallvec::SmallVec<[(usize, usize); 64]> = smallvec::SmallVec::new();
-        for run in text.split_whitespace() {
-            spans.clear();
-            let mut it = run.char_indices().peekable();
-            while let Some((b0, _)) = it.next() {
-                let b1 = it.peek().map_or(run.len(), |&(next_b, _)| next_b);
-                spans.push((b0, b1));
-            }
-            while spans.len() > 1 {
-                // Canonical BPE: merge the adjacent pair whose combined token has the smallest ID.
-                let mut best: Option<(u32, usize, usize)> = None; // (token_id, start_idx, width)
-                for idx in 0..spans.len() - 1 {
-                    let slice = &run[spans[idx].0..spans[idx + 1].1];
-                    if let Some(&tid) = self.pieces.get(slice)
-                        && best.is_none_or(|(best_tid, _, _)| tid < best_tid)
-                    {
-                        best = Some((tid, idx, 2));
-                    }
-                }
-                // Pruned-vocab fallback: if no 2-piece merge exists, allow a direct 3-piece span
-                // when an intermediate 2-char token was pruned from the compact vocabulary.
-                if best.is_none() && spans.len() >= 3 {
-                    for idx in 0..spans.len() - 2 {
-                        let slice = &run[spans[idx].0..spans[idx + 2].1];
-                        if let Some(&tid) = self.pieces.get(slice)
-                            && best.is_none_or(|(best_tid, _, _)| tid < best_tid)
-                        {
-                            best = Some((tid, idx, 3));
-                        }
-                    }
-                }
-                let Some((_, idx, width)) = best else {
-                    break;
-                };
-                let merged_end = spans[idx + width - 1].1;
-                spans[idx].1 = merged_end;
-                for _ in 1..width {
-                    spans.remove(idx + 1);
-                }
-            }
-            for &(b0, b1) in &spans {
-                let tid = self
-                    .pieces
-                    .get(&run[b0..b1])
-                    .copied()
-                    .unwrap_or(self.unk_token);
-                ids.push(tid);
-            }
-        }
-        ids
-    }
-
-    /// Encodes `text` using canonical BPE merge-rank order while preserving exact UTF-8 byte spans
-    /// `(token_id, byte_start, byte_end)` in `text` (`clade:RFC-99` P0).
-    #[must_use]
-    pub fn encode_with_spans(&self, text: &str) -> Vec<(u32, usize, usize)> {
-        let mut out = Vec::with_capacity(text.chars().count());
-        let mut spans: smallvec::SmallVec<[(usize, usize); 64]> = smallvec::SmallVec::new();
-        let bytes = text.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            while i < bytes.len() {
-                if let Some(ch) = text[i..].chars().next()
-                    && ch.is_whitespace()
-                {
-                    i += ch.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            if i >= bytes.len() {
-                break;
-            }
-            let run_start = i;
-            while i < bytes.len() {
-                if let Some(ch) = text[i..].chars().next()
-                    && !ch.is_whitespace()
-                {
-                    i += ch.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            let run = &text[run_start..i];
-            spans.clear();
-            let mut it = run.char_indices().peekable();
-            while let Some((b0, _)) = it.next() {
-                let b1 = it.peek().map_or(run.len(), |&(next_b, _)| next_b);
-                spans.push((b0, b1));
-            }
-            while spans.len() > 1 {
-                let mut best: Option<(u32, usize, usize)> = None;
-                for idx in 0..spans.len() - 1 {
-                    let slice = &run[spans[idx].0..spans[idx + 1].1];
-                    if let Some(&tid) = self.pieces.get(slice)
-                        && best.is_none_or(|(best_tid, _, _)| tid < best_tid)
-                    {
-                        best = Some((tid, idx, 2));
-                    }
-                }
-                if best.is_none() && spans.len() >= 3 {
-                    for idx in 0..spans.len() - 2 {
-                        let slice = &run[spans[idx].0..spans[idx + 2].1];
-                        if let Some(&tid) = self.pieces.get(slice)
-                            && best.is_none_or(|(best_tid, _, _)| tid < best_tid)
-                        {
-                            best = Some((tid, idx, 3));
-                        }
-                    }
-                }
-                let Some((_, idx, width)) = best else {
-                    break;
-                };
-                let merged_end = spans[idx + width - 1].1;
-                spans[idx].1 = merged_end;
-                for _ in 1..width {
-                    spans.remove(idx + 1);
-                }
-            }
-            for &(b0, b1) in &spans {
-                let tid = self
-                    .pieces
-                    .get(&run[b0..b1])
-                    .copied()
-                    .unwrap_or(self.unk_token);
-                out.push((tid, run_start + b0, run_start + b1));
-            }
-        }
-        out
-    }
-
-    /// Looks up the exact token ID for a single piece (e.g. clause-boundary punctuation).
-    #[must_use]
-    pub fn token_id(&self, piece: &str) -> Option<u32> {
-        self.pieces.get(piece).copied()
-    }
-}
-
 /// Thread-confined native Apple Metal 3.1 Qwen3 reranker owned exclusively by the worker actor.
 #[derive(Debug)]
 pub struct SafetensorsReranker {
@@ -719,7 +544,7 @@ impl SafetensorsReranker {
     #[must_use]
     pub fn predict_domain_probs(&self, text: &str) -> Option<[f32; 3]> {
         let mut ids = self.vocab.encode(text, false);
-        ids.retain(|&id| id != self.vocab.unk_token);
+        ids.retain(|&id| id != self.vocab.unk_token());
         if ids.is_empty() {
             return None;
         }
@@ -927,13 +752,13 @@ impl SafetensorsReranker {
         scheme: ShuangpinScheme,
     ) -> Vec<u32> {
         let trimmed_ctx = left_context.trim();
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
         if self.is_pinyin_conditioned() {
             // Exact `pinyin_char_v1` contract:
             // `[0] + ctx_ids + [51('|'), 52('~'), scheme_tid, 51('|')] + char_ids(X) + [52('~'),
             // 50('=')]`
             let mut prefix_ids = Vec::with_capacity(raw_input.len() + 48);
-            prefix_ids.push(self.vocab.bos_token);
+            prefix_ids.push(self.vocab.bos_token());
             if !trimmed_ctx.is_empty() {
                 let chars: Vec<char> = trimmed_ctx.chars().collect();
                 let start = chars.len().saturating_sub(88);
@@ -958,7 +783,7 @@ impl SafetensorsReranker {
             let scheme_tid = self
                 .vocab
                 .token_id(scheme_str)
-                .unwrap_or(self.vocab.bos_token);
+                .unwrap_or(self.vocab.bos_token());
             prefix_ids.extend_from_slice(&[bar, tilde, scheme_tid, bar]);
             let mut char_buf = [0u8; 4];
             for ch in raw_input.to_ascii_lowercase().chars() {
@@ -991,7 +816,7 @@ impl SafetensorsReranker {
         let mut prefix_ids = self.vocab.encode(&bounded_ctx, false);
         prefix_ids.retain(|&id| id != unk);
         if prefix_ids.is_empty() {
-            prefix_ids.push(self.vocab.bos_token);
+            prefix_ids.push(self.vocab.bos_token());
         }
         prefix_ids
     }
@@ -1033,7 +858,7 @@ impl SafetensorsReranker {
     #[must_use]
     pub fn prepare_dynamic_entities(&self, raw: &[(String, String, f32)]) -> Vec<DynamicEntity> {
         let cap = self.channel_cfg.max_entity_bonus.clamp(0.5, 9.5);
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
         raw.iter()
             .filter_map(|(py, surf, boost)| {
                 let ids = self.vocab.encode(surf, false);
@@ -1077,7 +902,7 @@ impl SafetensorsReranker {
         let prefix_ids = self.build_route_a_prefix_ids(left_context, raw_input, scheme);
         let lora_scales = self.compute_active_lora_scales(app_bundle_id, left_context, &[]);
 
-        let eos_slice = [self.vocab.bos_token];
+        let eos_slice = [self.vocab.bos_token()];
         let (eff_closure_ids, eff_closure_w): (&[u32], f32) = if is_pc {
             (&eos_slice, 1.0)
         } else {
@@ -1281,7 +1106,7 @@ impl SafetensorsReranker {
                 b'a' | b'e' | b'i' | b'o' | b'u' | b'v'
             )
         });
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
         for (txt, fallback_chan, fallback_exact) in extra_stage1_candidates {
             if ncands.iter().any(|c| c.text == *txt)
                 || to_score.iter().any(|(existing, _, _)| existing == txt)
@@ -1458,7 +1283,7 @@ impl SafetensorsReranker {
             return Vec::new();
         }
         let is_pc = self.is_pinyin_conditioned();
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
         let prefix_ids = self.build_route_a_prefix_ids(left_context, raw_input, scheme);
 
         let lora_scales =
@@ -1481,7 +1306,7 @@ impl SafetensorsReranker {
             encoded.push(if valid { ids } else { Vec::new() });
         }
 
-        let eos_slice = [self.vocab.bos_token];
+        let eos_slice = [self.vocab.bos_token()];
         let (eff_closure_ids, eff_closure_weight): (&[u32], f32) = if is_pc {
             (&eos_slice, 1.0)
         } else {
@@ -1561,7 +1386,7 @@ impl SafetensorsReranker {
         }
         let trimmed_ctx = left_context.trim();
         let has_left_ctx = !trimmed_ctx.is_empty();
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
 
         let mut valid_mask = Vec::with_capacity(candidate_texts.len());
         let mut char_lens = Vec::with_capacity(candidate_texts.len());
@@ -1609,7 +1434,7 @@ impl SafetensorsReranker {
         let mut prefix_ids = self.vocab.encode(&bounded_ctx, false);
         prefix_ids.retain(|&id| id != unk);
         if prefix_ids.is_empty() {
-            prefix_ids.push(self.vocab.bos_token);
+            prefix_ids.push(self.vocab.bos_token());
         }
 
         let lora_scales =
@@ -1755,7 +1580,7 @@ impl SafetensorsReranker {
         if candidate_texts.is_empty() {
             return Vec::new();
         }
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
         let trimmed_ctx = left_context.trim();
         let bounded_ctx: String = if trimmed_ctx.is_empty() {
             "。".to_string()
@@ -1773,7 +1598,7 @@ impl SafetensorsReranker {
         let mut prefix_ids = self.vocab.encode(&bounded_ctx, false);
         prefix_ids.retain(|&id| id != unk);
         if prefix_ids.is_empty() {
-            prefix_ids.push(self.vocab.bos_token);
+            prefix_ids.push(self.vocab.bos_token());
         }
 
         let mut valid_mask = Vec::with_capacity(candidate_texts.len());
@@ -2291,25 +2116,5 @@ mod tests {
                 "expected high developer prob for bilingual tech prose, got {dev_probs:?}"
             );
         }
-    }
-
-    #[test]
-    fn test_compact_vocab_canonical_bpe_merge_rank_encoding() {
-        let mut pieces = HashMap::new();
-        pieces.insert("非".to_string(), 10);
-        pieces.insert("常".to_string(), 11);
-        pieces.insert("好".to_string(), 403);
-        pieces.insert("了".to_string(), 230);
-        pieces.insert("非常".to_string(), 1059);
-        pieces.insert("好了".to_string(), 5809);
-        pieces.insert("非常好".to_string(), 9487);
-        let vocab = CompactVocab {
-            pieces,
-            bos_token: 0,
-            unk_token: 1,
-        };
-        // Canonical BPE merges `非常`(1059) and `好了`(5809) BEFORE `非常好`(9487), avoiding OOD
-        // greedy `[非常好, 了]`.
-        assert_eq!(vocab.encode("非常好了", false), vec![1059, 5809]);
     }
 }

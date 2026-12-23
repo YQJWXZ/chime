@@ -723,7 +723,7 @@ impl SafetensorsReranker {
         }
         byte_to_char.insert(draft.len(), draft.chars().count());
 
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
         let trimmed_ctx = left_context.trim();
         let bounded_ctx = if trimmed_ctx.is_empty() {
             "。".to_string()
@@ -742,7 +742,7 @@ impl SafetensorsReranker {
             base_prefix_ids.drain(0..drop_n);
         }
         if base_prefix_ids.is_empty() {
-            base_prefix_ids.push(self.vocab.bos_token);
+            base_prefix_ids.push(self.vocab.bos_token());
         }
 
         let lora_scales = self.compute_active_lora_scales("", left_context, &[draft.to_string()]);
@@ -762,7 +762,7 @@ impl SafetensorsReranker {
                     .filter(|&id| id != unk)
                     .collect();
                 if p.is_empty() {
-                    p.push(self.vocab.bos_token);
+                    p.push(self.vocab.bos_token());
                 }
                 p
             };
@@ -1081,7 +1081,7 @@ impl SafetensorsReranker {
         if texts.is_empty() {
             return Some(Vec::new());
         }
-        let unk = self.vocab.unk_token;
+        let unk = self.vocab.unk_token();
         let trimmed_ctx = left_context.trim();
         let bounded_ctx = if trimmed_ctx.is_empty() {
             "。".to_string()
@@ -1100,7 +1100,7 @@ impl SafetensorsReranker {
             prefix_ids.drain(0..drop_n);
         }
         if prefix_ids.is_empty() {
-            prefix_ids.push(self.vocab.bos_token);
+            prefix_ids.push(self.vocab.bos_token());
         }
 
         let mut encoded = Vec::with_capacity(texts.len());

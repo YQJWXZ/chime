@@ -1,9 +1,9 @@
 //! Platform-neutral model architecture and quantization config parsed from `config.json`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Quantization section inside `config.json` (`quantization` or `quantization_config`).
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct QuantConfig {
     /// Linear layer weight bit width (`4` or `8`).
     #[serde(default = "default_bits")]
@@ -38,7 +38,7 @@ impl Default for QuantConfig {
 }
 
 /// Model architecture hyperparameters parsed from `config.json`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ModelConfig {
     /// Vocabulary size (`36864` for BI-12L, `51648` for `edit_tagger`, `151936` for
     /// Qwen3-1.7B/4B).

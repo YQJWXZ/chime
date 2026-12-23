@@ -138,6 +138,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chime-compute-cpu"
+version = "0.43.1"
+dependencies = [
+ "chime-tensor",
+ "safetensors",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "chime-core"
 version = "0.43.1"
 dependencies = [
@@ -258,6 +269,7 @@ dependencies = [
  "safetensors",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "thiserror",
 ]
