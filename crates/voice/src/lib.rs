@@ -15,6 +15,9 @@ mod hotword_trie;
 mod mel;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod model;
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[path = "model_cpu.rs"]
+mod model;
 mod phonetic_rag;
 mod postprocess;
 mod protocol;
@@ -30,10 +33,6 @@ mod worker_guards;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use crate::{
     edit_tagger::{BidirEditTagger, EditTagDecision, reconstruct_from_tags, split_edit_atoms},
-    model::{
-        AudioTowerConfig, Qwen3AsrEngine, StreamCache, TextDecoderConfig, TranscriptConfidence,
-        VoiceModelConfig, VoiceQuantConfig,
-    },
     session::{StartSessionRequest, VoiceCoordinator, VoiceLmRescuer, VoiceSnapshot, VoiceState},
     worker::{
         DEFAULT_IDLE_EXIT_SECS, deliver_single_utterance, finalize_voice_deterministic,
@@ -46,6 +45,10 @@ pub use crate::{
     mel::{
         HOP_LENGTH, N_FFT, NUM_MEL_BINS, SAMPLE_RATE, WhisperMelExtractor, compress_long_silences,
         compute_level, find_low_energy_split, has_speech_energy, normalize_low_gain_speech_pcm,
+    },
+    model::{
+        AudioTowerConfig, PreviewCancel, Qwen3AsrEngine, StreamCache, TextDecoderConfig,
+        TranscriptConfidence, VoiceModelConfig, VoiceQuantConfig,
     },
     phonetic_rag::{
         PackDictRag, PersonalConfusionGraph, PhoneticMemoryIndex, normalize_fuzzy_syllable,

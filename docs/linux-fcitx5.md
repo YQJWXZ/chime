@@ -5,9 +5,9 @@ This guide covers the experimental Linux host for Chime: a native **Fcitx5** inp
 
 The Linux milestone ships **keyboard Pinyin** (Stage-1 lattice/lexicon decoding + local user
 history), an optional pure-Rust **CPU neural reranker** when a compatible text-model bundle is
-installed, and a portable **CPU rewrite model + worker** (`chime-rewrite`). The Fcitx5 addon UI
-still exposes keyboard Pinyin only; voice dictation ASR and rewrite UI integration are not
-available yet. See [Known limitations](#known-limitations).
+installed, the portable **CPU rewrite model + worker** (`chime-rewrite`), and a portable **CPU Qwen3-ASR
+engine** (`chime-compute-cpu` + `chime-voice`). The Fcitx5 addon UI still exposes keyboard Pinyin
+only; the Linux voice worker and voice/rewrite UI integration are not available yet. See [Known limitations](#known-limitations).
 
 ## What is included
 
@@ -256,13 +256,15 @@ file, and `packaging/linux/README.md` documents the same setup.
   build reports ~467 ms load, ~234 ms for a warm same-prefix batch (10-token prefix, 6
   candidates), and ~470 ms after a changed prefix. Scores still execute on a single worker
   thread; keystrokes remain on the Stage-1 path while a batch runs.
-- **CPU rewrite model / worker available, no voice ASR yet**: `chime-rewrite` now compiles its
-  isolated `--rewrite-worker` protocol and a portable CPU Qwen3 generator on Linux
-  (`crates/rewrite/src/model_cpu.rs`, backed by `chime-compute-cpu`). The named golden tiny-model
-  test produces the same `OK!` greedy output as the Metal path, and `chime_classify_selection_intent`
-  plus `chime_voice_polish_text` are live in the Linux FFI build. Voice dictation ASR inference
-  (the `Qwen3-ASR` acoustic/decoder model) and the desktop UI integration for voice/rewrite remain
-  Apple-first / pending. There is no model bundle downloader in the engine.
+- **CPU rewrite model / worker and CPU Qwen3-ASR engine available; UI/worker integration
+  pending**: `chime-rewrite` compiles its isolated `--rewrite-worker` protocol and a portable CPU
+  Qwen3 generator on Linux (`crates/rewrite/src/model_cpu.rs`, backed by `chime-compute-cpu`). The
+  named golden tiny-model test produces the same `OK!` greedy output as the Metal path, and
+  `chime_classify_selection_intent` plus `chime_voice_polish_text` are live in the Linux FFI build.
+  The portable CPU ASR engine (`CpuQwen3Asr` + `chime-voice` `model_cpu.rs`) can encode Mel audio
+  and run greedy transcription/deliver decoding, but the Linux voice worker, streaming preview
+  cache, hotword/FFI wiring, and desktop UI integration for voice/rewrite remain Apple-first /
+  pending. There is no model bundle downloader in the engine.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact
@@ -368,6 +370,6 @@ Remaining follow-up work:
   one worker thread).
 - Real-desktop verification of the IBus host (stock Ubuntu/GNOME, Wayland/X11, Qt apps); see
   [`docs/linux-ibus.md`](linux-ibus.md).
-- Voice dictation ASR CPU port and Linux frontend integration for voice/rewrite (ADR Phase 5
-  follow-ups; the CPU rewrite model/worker and shared voice deterministic pipeline are now
-  portable).
+- Linux voice worker integration and Linux frontend integration for voice/rewrite (ADR Phase 5
+  follow-ups; the CPU rewrite model/worker, shared voice deterministic pipeline, and portable CPU
+  Qwen3-ASR engine are now available).

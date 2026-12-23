@@ -4,7 +4,7 @@ version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license-file.workspace = true
-description = "100% offline Qwen3-ASR voice dictation engine (Metal on Apple platforms, portable deterministic pipeline on all platforms)"
+description = "100% offline Qwen3-ASR voice dictation engine (Metal on Apple platforms, portable CPU ASR and deterministic pipeline on all platforms)"
 
 [lints]
 workspace = true
@@ -14,7 +14,6 @@ chime-lexicon = { workspace = true }
 chime-phonetics = { workspace = true }
 chime-rewrite = { workspace = true }
 chime-tensor = { workspace = true }
-flume = { workspace = true }
 pinyin = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,6 +21,11 @@ thiserror = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 chime-metal = { workspace = true }
+flume = { workspace = true }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+chime-compute-cpu = { workspace = true }
+safetensors = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

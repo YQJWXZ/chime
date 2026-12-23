@@ -4,7 +4,7 @@ version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license-file.workspace = true
-description = "Portable pure-Rust CPU inference for Chime Qwen3/Qwen2.5 reranker bundles"
+description = "Portable pure-Rust CPU inference for Chime reranker, rewrite, and ASR Qwen3 models"
 
 [lints]
 workspace = true

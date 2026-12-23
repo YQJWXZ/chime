@@ -16,6 +16,9 @@ pub enum VoiceError {
     /// MLX Metal tensor or operator failure.
     #[error("MLX voice inference error: {0}")]
     Mlx(String),
+    /// Portable CPU inference failure.
+    #[error("CPU voice inference error: {0}")]
+    Compute(String),
     /// Subprocess or socket I/O failure.
     #[error("voice worker I/O error: {0}")]
     Io(#[from] io::Error),

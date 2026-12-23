@@ -175,8 +175,10 @@ extra hotkey changes.
   optional pure-Rust CPU neural reranking when a compatible bundle is placed in
   `~/.local/share/chime/neural/` (background async worker with wake/poll delivery; Stage-1
   fallback otherwise), plus the portable CPU rewrite model/worker (`chime-rewrite`) and shared
-  voice transcript-polish pipeline. The input-method frontends still expose keyboard Pinyin;
-  voice ASR inference (Metal-only) and voice/rewrite UI integration are not available.
+  voice transcript-polish pipeline. The portable CPU Qwen3-ASR engine (`chime-compute-cpu` +
+  `chime-voice`) is available for core transcription decoding, but the Linux voice worker and
+  voice/rewrite UI integration are not available yet; the input-method frontends still expose
+  keyboard Pinyin only.
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per
   session. Real desktop verification on GNOME/Wayland/X11 and GTK/Qt apps is still recommended.
 - No custom Chime candidate window on Linux: the host panel renders preedit/candidates; the 5×5

@@ -6,9 +6,10 @@ and shared Linux bridge (`linux/common/`) as the Fcitx5 frontend, so configurati
 interchangeable between the two hosts.
 
 The engine ships **keyboard Pinyin** (Stage-1 lattice/lexicon decoding + local user history), the
-optional pure-Rust **CPU neural reranker**, and the portable **CPU rewrite model/worker** in
-`chime-rewrite`. The IBus engine UI still exposes keyboard Pinyin only; voice dictation ASR and
-rewrite UI integration are not available yet. For the Fcitx5 frontend see
+optional pure-Rust **CPU neural reranker**, the portable **CPU rewrite model/worker** in
+`chime-rewrite`, and the portable **CPU Qwen3-ASR engine** (`chime-compute-cpu` +
+`chime-voice`). The IBus engine UI still exposes keyboard Pinyin only; the Linux voice worker and
+voice/rewrite UI integration are not available yet. For the Fcitx5 frontend see
 [`linux-fcitx5.md`](linux-fcitx5.md).
 
 ## What is included
@@ -191,8 +192,10 @@ IBus UI notes:
   `chime-rewrite` now compiles its isolated worker protocol and a portable CPU Qwen3 generator on
   Linux (`model_cpu.rs`), with the tiny-model golden test matching the Metal path's `OK!` output;
   the shared voice transcript-polish pipeline and selection-intent classifier are also live in
-  the Linux FFI build. Voice ASR inference (Metal-only) and frontend UI integration remain
-  pending. There is no model bundle downloader in the engine.
+  the Linux FFI build. The portable CPU Qwen3-ASR engine (`CpuQwen3Asr` + `voice/src/model_cpu.rs`)
+  can encode Mel audio and run greedy transcription/deliver decoding, but the Linux voice worker,
+  streaming cache, hotword/FFI wiring, and frontend UI integration remain pending. There is no
+  model bundle downloader in the engine.
 - **Linux host coverage**: the IBus frontend is tested headlessly against IBus D-Bus; real
   desktop re-testing across GNOME/Wayland/X11 and GTK/Qt apps is still recommended (see checklist).
 
@@ -263,5 +266,5 @@ This completes the second Linux host planned in
 (Phase 3: Fcitx5 first, IBus second). Both hosts share `linux/common/src/chime_bridge.*`, the
 `core.imedict` lexicon, and `config.toml`. The portable CPU rewrite model/worker and shared voice
 polish pipeline are also built on Linux. Remaining Linux follow-ups are community desktop
-testing (GNOME/Wayland and Qt apps), optional CPU rerank tuning on full-size models, voice ASR
-CPU inference, and frontend integration for voice/rewrite (Phase 5 follow-ups).
+testing (GNOME/Wayland and Qt apps), optional CPU rerank tuning on full-size models, Linux voice
+worker integration, and frontend integration for voice/rewrite (Phase 5 follow-ups).

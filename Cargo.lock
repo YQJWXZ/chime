@@ -293,6 +293,7 @@ dependencies = [
 name = "chime-voice"
 version = "0.43.1"
 dependencies = [
+ "chime-compute-cpu",
  "chime-lexicon",
  "chime-metal",
  "chime-phonetics",
@@ -300,6 +301,7 @@ dependencies = [
  "chime-tensor",
  "flume",
  "pinyin",
+ "safetensors",
  "serde",
  "serde_json",
  "tempfile",

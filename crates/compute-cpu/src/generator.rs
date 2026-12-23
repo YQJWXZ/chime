@@ -247,6 +247,20 @@ impl CpuQwen3Generator {
         Self::from_safetensors(&st, layers_lora, config)
     }
 
+    /// Loads a portable decoder directly from an already-parsed safetensors map and
+    /// [`ModelConfig`], without an external `LoRA` adapter. Used by the CPU ASR backend, whose
+    /// audio encoder and text decoder share one `model.safetensors` file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError`] if the configuration is invalid or any decoder weight is missing.
+    pub(crate) fn from_safetensors_no_lora(
+        st: &SafeTensors<'_>,
+        config: ModelConfig,
+    ) -> Result<Self, ComputeError> {
+        Self::from_safetensors(st, None, config)
+    }
+
     /// Returns the loaded architecture/quantization configuration.
     #[must_use]
     pub const fn config(&self) -> &ModelConfig {
@@ -276,7 +290,6 @@ impl CpuQwen3Generator {
     /// # Errors
     ///
     /// Returns [`ComputeError::InvalidInput`] if `token` is outside the vocabulary.
-    #[allow(clippy::too_many_lines)]
     pub fn forward_token(&mut self, token: u32) -> Result<Vec<f32>, ComputeError> {
         let vocab_size = u64::try_from(self.config.vocab_size).unwrap_or(u64::MAX);
         if u64::from(token) >= vocab_size {
@@ -285,12 +298,34 @@ impl CpuQwen3Generator {
                 self.config.vocab_size
             )));
         }
+        let hidden = self.embed.row(token as usize);
+        Ok(self.forward_hidden_inner(hidden))
+    }
+
+    /// Runs one arbitrary hidden-state vector (for example an audio embedding) through the
+    /// decoder at the current cache position and returns full-vocabulary next-token logits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError::InvalidInput`] if `hidden.len()` does not match `hidden_size`.
+    pub(crate) fn forward_hidden(&mut self, hidden: Vec<f32>) -> Result<Vec<f32>, ComputeError> {
+        if hidden.len() != self.config.hidden_size {
+            return Err(ComputeError::InvalidInput(format!(
+                "hidden vector length {} does not match hidden_size {}",
+                hidden.len(),
+                self.config.hidden_size
+            )));
+        }
+        Ok(self.forward_hidden_inner(hidden))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn forward_hidden_inner(&mut self, mut hidden: Vec<f32>) -> Vec<f32> {
         let position = self.position;
         let eps = self.config.rms_norm_eps;
         let n_heads = self.config.num_attention_heads;
         let n_kv = self.config.num_key_value_heads;
         let head_dim = self.head_dim;
-        let mut hidden = self.embed.row(token as usize);
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let normed = rms_norm(&hidden, &layer.input_norm, eps);
@@ -354,7 +389,7 @@ impl CpuQwen3Generator {
 
         self.position += 1;
         let normed = rms_norm(&hidden, &self.final_norm, eps);
-        Ok(self.lm_head.matvec(&normed))
+        self.lm_head.matvec(&normed)
     }
 
     /// Resets the cache, prefills `prompt_tokens`, and returns the next-token logits after the
