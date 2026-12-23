@@ -254,7 +254,11 @@ file, and `packaging/linux/README.md` documents the same setup.
   build reports ~467 ms load, ~234 ms for a warm same-prefix batch (10-token prefix, 6
   candidates), and ~470 ms after a changed prefix. Scores still execute on a single worker
   thread; keystrokes remain on the Stage-1 path while a batch runs.
-- **No voice / rewrite**: voice dictation and AI rewrite are still macOS-only.
+- **No voice / rewrite engine yet**: voice dictation and AI rewrite model inference/workers are
+  still macOS-only. The portable pure-Rust pieces of `chime-rewrite` (intent, prompt, entity and
+  numeric guards) and `chime-voice` (transcript polishing, mel/VAD, hotword trie, phonetic RAG,
+  tokenizer, framing protocol) now build and are unit-tested on Linux as the first Phase 5 step;
+  Linux CPU model backends and host workers are still pending.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact

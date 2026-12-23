@@ -1,42 +1,51 @@
-//! 100% offline MLX Metal `Qwen3-ASR-0.6B` voice dictation engine and isolated worker protocol
-//! for Chime.
+//! 100% offline `Qwen3-ASR-0.6B` voice dictation engine and isolated worker protocol for Chime.
 //!
-//! Architecture (`clade:DES-358`):
-//! - Runs 100% natively on Chime's zero-MLX AOT Metal 3.1 runtime (`chime-metal`) with zero
-//!   third-party `.dylib` bundles.
-//! - Runs inference inside the same binary invoked with `--voice-worker`, keeping `.app` bundle
-//!   growth near zero while reclaiming 100% of Metal unified memory after idle exit.
-//! - Supports native punctuation, ITN, bilingual ZH/EN code-switching, streaming live preview, and
-//!   read-only personal-entity system prompt biasing.
+//! On Apple platforms this crate includes the native zero-MLX Metal 3.1 inference runtime
+//! (`chime-metal`), edit tagger, streaming coordinator, and worker protocol. On every platform
+//! (including Linux) it exposes the portable deterministic pipeline: transcript polishing,
+//! mel/VAD feature extraction, phonetic RAG, hotword trie, protocol framing, and tokenizer
+//! helpers.
 
-#![cfg(any(target_os = "macos", target_os = "ios"))]
 #![forbid(unsafe_code)]
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod edit_tagger;
 mod error;
 mod hotword_trie;
 mod mel;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod model;
 mod phonetic_rag;
 mod postprocess;
 mod protocol;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod session;
 mod tokenizer;
 mod vad;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod worker;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod worker_guards;
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use crate::{
     edit_tagger::{BidirEditTagger, EditTagDecision, reconstruct_from_tags, split_edit_atoms},
-    error::VoiceError,
-    hotword_trie::{HotwordBiasTrie, HotwordTrieConfig, HotwordTrieState},
-    mel::{
-        HOP_LENGTH, N_FFT, NUM_MEL_BINS, SAMPLE_RATE, WhisperMelExtractor, compute_level,
-        has_speech_energy, normalize_low_gain_speech_pcm,
-    },
     model::{
         AudioTowerConfig, Qwen3AsrEngine, StreamCache, TextDecoderConfig, TranscriptConfidence,
         VoiceModelConfig, VoiceQuantConfig,
+    },
+    session::{StartSessionRequest, VoiceCoordinator, VoiceLmRescuer, VoiceSnapshot, VoiceState},
+    worker::{
+        DEFAULT_IDLE_EXIT_SECS, deliver_single_utterance, finalize_voice_deterministic,
+        run_stdio_worker,
+    },
+};
+pub use crate::{
+    error::VoiceError,
+    hotword_trie::{HotwordBiasTrie, HotwordTrieConfig, HotwordTrieState},
+    mel::{
+        HOP_LENGTH, N_FFT, NUM_MEL_BINS, SAMPLE_RATE, WhisperMelExtractor, compress_long_silences,
+        compute_level, find_low_energy_split, has_speech_energy, normalize_low_gain_speech_pcm,
     },
     phonetic_rag::{
         PackDictRag, PersonalConfusionGraph, PhoneticMemoryIndex, normalize_fuzzy_syllable,
@@ -44,20 +53,17 @@ pub use crate::{
     },
     postprocess::{VoiceOutputStyle, clean_transcript, clean_transcript_with_style},
     protocol::{
-        HostMsg, VoiceDebugTrace, VoiceLmRescueRpcRequest, VoiceLmRescueRpcResponse, WorkerMsg,
+        HostMsg, InboundHostFrame, VoiceDebugTrace, VoiceLmRescueRpcRequest,
+        VoiceLmRescueRpcResponse, WorkerMsg, read_host_frame, read_worker_msg, write_json_frame,
+        write_pcm_frame,
     },
-    session::{StartSessionRequest, VoiceCoordinator, VoiceLmRescuer, VoiceSnapshot, VoiceState},
     tokenizer::{Qwen3Tokenizer, parse_asr_output},
     vad::{CausalMelVad, VadFrame, VadStreamState, VadTrimStats, discover_vad_model_path},
-    worker::{
-        DEFAULT_IDLE_EXIT_SECS, deliver_single_utterance, finalize_voice_deterministic,
-        run_stdio_worker,
-    },
 };
 
 /// Canonical cross-platform offline voice transcript polishing pipeline (Stage C: filler cleanup,
 /// algebraic double-punctuation collapse, and optional script punctuation/spacing normalization),
-/// shared identically by macOS and iOS.
+/// shared identically by macOS, iOS, and Linux.
 #[must_use]
 pub fn polish_voice_transcript(raw: &str, style: VoiceOutputStyle, pangu_spacing: bool) -> String {
     let trimmed = raw.trim();

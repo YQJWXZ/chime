@@ -466,6 +466,7 @@ const fn cjk_punct_collapse_tier(ch: char) -> u8 {
 /// Removes accidental single spaces inserted between adjacent CJK characters while keeping
 /// ASCII-word spacing intact.
 #[must_use]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 pub(crate) fn strip_cjk_inter_char_spaces(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let n = chars.len();
@@ -531,6 +532,7 @@ pub(crate) fn collapse_impossible_double_punctuation(text: &str) -> Cow<'_, str>
 /// a synthetic period (`。`) on incomplete phrase modifiers (`我其实并不。`) or trailing
 /// conjunctions (`但是。` -> `但是，`) so the next chunk stitches seamlessly.
 #[must_use]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 pub(crate) fn strip_rolling_chunk_mid_phrase_period(text: &str) -> String {
     const TRAILING_CONJUNCTIONS: &[&str] = &[
         "但是",
@@ -575,6 +577,7 @@ pub(crate) fn strip_rolling_chunk_mid_phrase_period(text: &str) -> String {
 /// `[PERMANENT SYSTEMS LAYER]`
 /// Strips standalone or CJK-adjacent English hesitation fillers (`um`, `uh`, `erm`, `uhm`)
 /// without touching real English words or hyphenated tokens.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[must_use]
 pub(crate) fn strip_residual_en_hesitations(text: &str) -> String {
     if !text.bytes().any(|b| b.is_ascii_alphabetic()) {

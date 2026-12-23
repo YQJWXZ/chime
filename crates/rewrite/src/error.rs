@@ -36,6 +36,7 @@ impl From<chime_tensor::TensorError> for RewriteError {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 impl From<chime_metal::MetalError> for RewriteError {
     fn from(err: chime_metal::MetalError) -> Self {
         match err {

@@ -33,6 +33,7 @@ impl From<chime_tensor::TensorError> for VoiceError {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 impl From<chime_metal::MetalError> for VoiceError {
     fn from(err: chime_metal::MetalError) -> Self {
         match err {

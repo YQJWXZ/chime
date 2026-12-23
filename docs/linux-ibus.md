@@ -183,8 +183,11 @@ IBus UI notes:
   `<resources>/neural/`) enables the single-thread pure-Rust worker with prefix KV cache and
   60 ms/200 ms typing debounce. Results are delivered via GLib idle/wake polling plus a 100 ms
   fallback poll while work is pending. Missing/invalid bundles fall back to Stage-1.
-- **No voice / rewrite / config UI**: voice dictation, AI rewrite, and a Chime settings window
-  are macOS-only; edit `~/.config/chime/config.toml` manually. There is no model bundle downloader
+- **No voice / rewrite engine / config UI**: voice dictation, AI rewrite model inference, and a
+  Chime settings window are Apple-only; edit `~/.config/chime/config.toml` manually. The portable
+  pure-Rust parts of `chime-rewrite` and `chime-voice` build and run their unit tests on Linux
+  (Phase 5 groundwork); Linux CPU model backends and host workers are still pending. There is no
+  model bundle downloader
   in the engine.
 - **Linux host coverage**: the IBus frontend is tested headlessly against IBus D-Bus; real
   desktop re-testing across GNOME/Wayland/X11 and GTK/Qt apps is still recommended (see checklist).
