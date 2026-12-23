@@ -5,14 +5,23 @@
 //! invalid model bundles are treated as absent: Stage-1 lattice/lexicon decoding continues without
 //! interruption.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Sender},
+    },
+    thread,
+    time::Instant,
+};
 
 use chime_compute::{ComputeError, RerankBackend, RerankRequest};
 use chime_compute_cpu::CpuRerankModel;
-use chime_decoder::Candidate;
+use chime_decoder::{Candidate, MatchKind};
+use chime_phonetics::ShuangpinScheme;
 use chime_tensor::CompactVocab;
 
-use crate::NeuralReranker;
+use crate::{AsyncWakeCallback, ChimeEngine, NeuralReranker};
 
 /// Right-boundary punctuation closure weight used for complete closed sentences.
 const CLOSURE_WEIGHT: f32 = 1.05;
@@ -20,8 +29,8 @@ const CLOSURE_WEIGHT: f32 = 1.05;
 const WEIGHT_SCALE: f32 = 1.02;
 
 /// Which contextual scoring manifold a candidate batch is evaluated on.
-#[derive(Clone, Copy, Debug)]
-enum CpuScoringMode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CpuScoringMode {
     ClosedSentence,
     OpenContextual,
     BeamPrefixGuidance,
@@ -82,6 +91,26 @@ impl CpuRerankAdapter {
                 closure_token_ids,
             }),
         })
+    }
+
+    /// Scores Stage-1 candidate surface strings using the same text manifold as
+    /// [`NeuralReranker::score_batch`] / [`NeuralReranker::score_contextual_open_batch`].
+    pub(crate) fn score_texts(
+        &self,
+        left_context: &str,
+        texts: &[String],
+        mode: CpuScoringMode,
+    ) -> Vec<f32> {
+        let candidates: Vec<Candidate> = texts
+            .iter()
+            .map(|text| Candidate {
+                text: text.clone(),
+                score: 0.0,
+                kind: MatchKind::Exact,
+                consumed_bytes: 0,
+            })
+            .collect();
+        self.score_with_mode(left_context, &candidates, mode)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -240,6 +269,203 @@ impl NeuralReranker for CpuRerankAdapter {
         candidates: &[Candidate],
     ) -> Vec<f32> {
         self.score_with_mode(left_context, candidates, CpuScoringMode::OpenContextual)
+    }
+}
+
+/// Job submitted to the background CPU reranker thread.
+#[derive(Debug)]
+struct CpuAsyncJob {
+    session_id: u64,
+    generation_id: u64,
+    left_context: String,
+    candidate_texts: Vec<String>,
+    mode: CpuScoringMode,
+    dispatched_at: Instant,
+}
+
+/// Completed asynchronous CPU rerank result delivered back to the engine poll loop.
+#[derive(Debug, Clone)]
+pub(crate) struct CpuAsyncRerankResult {
+    pub(crate) session_id: u64,
+    pub(crate) generation_id: u64,
+    pub(crate) bonus_scores: Vec<f32>,
+    pub(crate) elapsed_ms: u64,
+}
+
+/// Background worker executing CPU rerank batches off the keystroke hot path.
+///
+/// Jobs are intentionally lossy: while one batch is computing, newly queued jobs are coalesced
+/// per session so only the latest keystroke generation is scored. The model's own prefix cache
+/// makes repeated keystroke batches cheap after the shared left context has been prefilled.
+pub(crate) struct CpuAsyncReranker {
+    tx: Option<Sender<CpuAsyncJob>>,
+    results: Arc<Mutex<Vec<CpuAsyncRerankResult>>>,
+    wake_cb: Arc<Mutex<Option<AsyncWakeCallback>>>,
+}
+
+impl std::fmt::Debug for CpuAsyncReranker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pending_results = self.results.lock().map_or(0, |guard| guard.len());
+        let has_wake_cb = self.wake_cb.lock().is_ok_and(|guard| guard.is_some());
+        f.debug_struct("CpuAsyncReranker")
+            .field("running", &self.tx.is_some())
+            .field("pending_results", &pending_results)
+            .field("has_wake_cb", &has_wake_cb)
+            .finish()
+    }
+}
+
+impl CpuAsyncReranker {
+    /// Spawns the dedicated background thread. Returns `None` if thread creation fails.
+    pub(crate) fn spawn(
+        adapter: CpuRerankAdapter,
+        wake_cb: Option<AsyncWakeCallback>,
+    ) -> Option<Self> {
+        let (tx, rx) = mpsc::channel::<CpuAsyncJob>();
+        let results = Arc::new(Mutex::new(Vec::<CpuAsyncRerankResult>::new()));
+        let wake_slot = Arc::new(Mutex::new(wake_cb));
+        let thread_results = Arc::clone(&results);
+        let thread_wake_slot = Arc::clone(&wake_slot);
+        thread::Builder::new()
+            .name("chime-cpu-rerank".to_owned())
+            .spawn(move || {
+                while let Ok(first_job) = rx.recv() {
+                    let mut latest: HashMap<u64, CpuAsyncJob> = HashMap::new();
+                    latest.insert(first_job.session_id, first_job);
+                    while let Ok(next_job) = rx.try_recv() {
+                        latest.insert(next_job.session_id, next_job);
+                    }
+                    for job in latest.into_values() {
+                        let bonuses =
+                            adapter.score_texts(&job.left_context, &job.candidate_texts, job.mode);
+                        let elapsed_ms = u64::try_from(job.dispatched_at.elapsed().as_millis())
+                            .unwrap_or(u64::MAX);
+                        if let Ok(mut guard) = thread_results.lock() {
+                            guard.push(CpuAsyncRerankResult {
+                                session_id: job.session_id,
+                                generation_id: job.generation_id,
+                                bonus_scores: bonuses,
+                                elapsed_ms,
+                            });
+                        }
+                        if let Ok(guard) = thread_wake_slot.lock()
+                            && let Some(cb) = guard.as_ref()
+                        {
+                            cb();
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            tx: Some(tx),
+            results,
+            wake_cb: wake_slot,
+        })
+    }
+
+    pub(crate) fn set_wake_callback(&self, cb: Option<AsyncWakeCallback>) {
+        if let Ok(mut guard) = self.wake_cb.lock() {
+            *guard = cb;
+        }
+    }
+
+    pub(crate) fn submit(
+        &self,
+        session_id: u64,
+        generation_id: u64,
+        left_context: String,
+        candidate_texts: Vec<String>,
+        mode: CpuScoringMode,
+    ) -> bool {
+        let Some(tx) = self.tx.as_ref() else {
+            return false;
+        };
+        tx.send(CpuAsyncJob {
+            session_id,
+            generation_id,
+            left_context,
+            candidate_texts,
+            mode,
+            dispatched_at: Instant::now(),
+        })
+        .is_ok()
+    }
+
+    pub(crate) fn drain_results(&self) -> Vec<CpuAsyncRerankResult> {
+        self.results.lock().map_or_else(
+            |poisoned| std::mem::take(&mut *poisoned.into_inner()),
+            |mut guard| std::mem::take(&mut *guard),
+        )
+    }
+}
+
+impl ChimeEngine {
+    /// Dispatches an asynchronous CPU rerank batch for the current session candidates. The
+    /// Stage-1 snapshot returned to the host stays completely untouched; completed bonuses are
+    /// applied on the next [`ChimeEngine::poll_async_rerank`] call.
+    pub(crate) fn dispatch_cpu_rerank(&mut self, idx: usize, raw: &str, effective_left: &str) {
+        let Some(worker) = self.cpu_async_reranker.as_ref() else {
+            return;
+        };
+        let Some(sess) = self.sessions.get(idx) else {
+            return;
+        };
+        if raw.is_empty() || sess.user_touched_candidates || !sess.partial_prefix.is_empty() {
+            return;
+        }
+
+        let mut displayed = sess.all_candidates.clone();
+        crate::emoji::strip_emoji_candidates(&mut displayed);
+        let best_non_comp = displayed
+            .iter()
+            .find(|c| c.consumed_bytes == raw.len() && c.kind != MatchKind::Completion)
+            .map_or(f32::NEG_INFINITY, |c| c.score);
+        let candidate_texts: Vec<String> = displayed
+            .iter()
+            .filter(|c| {
+                c.consumed_bytes == raw.len()
+                    && c.kind != MatchKind::Completion
+                    && c.score >= best_non_comp - 5.4
+            })
+            .take(10)
+            .map(|c| c.text.clone())
+            .collect();
+        if candidate_texts.len() < 2 {
+            return;
+        }
+
+        let lower_raw = raw.to_ascii_lowercase();
+        let has_left_ctx = !effective_left.trim().is_empty();
+        let is_single_syl_ctx = has_left_ctx
+            && self.config.scheme == ShuangpinScheme::Full
+            && !raw.contains('\'')
+            && chime_phonetics::is_valid_syllable(&lower_raw);
+        let mode = if is_single_syl_ctx || !sess.right_context.trim().is_empty() {
+            CpuScoringMode::OpenContextual
+        } else {
+            CpuScoringMode::ClosedSentence
+        };
+        let session_id = sess.id;
+        let generation_id = sess.generation_id;
+        if worker.submit(
+            session_id,
+            generation_id,
+            effective_left.to_owned(),
+            candidate_texts,
+            mode,
+        ) && let Some(sess) = self.sessions.get_mut(idx)
+        {
+            sess.pending_rerank_gen = Some(generation_id);
+        }
+    }
+}
+
+impl Drop for CpuAsyncReranker {
+    fn drop(&mut self) {
+        // Closing the channel lets the worker finish the current batch and exit without blocking
+        // hot-reload on a potentially long CPU forward pass.
+        self.tx.take();
     }
 }
 
@@ -405,6 +631,63 @@ mod tests {
         std::fs::write(neural.join("vocab.json"), b"[]").expect("write corrupt vocab");
         let engine = ChimeEngine::with_data_dir(corrupt.path(), None).expect("engine");
         assert!(!engine.status().neural_loaded);
+    }
+
+    #[test]
+    fn engine_async_worker_wakes_and_poll_delivers_rerank_result() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+            time::{Duration, Instant},
+        };
+
+        use crate::KeyEvent;
+
+        let data = tempfile::tempdir().expect("tempdir");
+        write_demo_bundle(&data.path().join("neural"));
+        let mut engine = ChimeEngine::with_data_dir(data.path(), None).expect("engine");
+        let close = || KeyEvent {
+            ascii_char: 0,
+            key_code: 0,
+            shift: false,
+            has_command_or_ctrl: false,
+            secure_input: false,
+        };
+        let ascii = |ch: u8| KeyEvent {
+            ascii_char: ch,
+            ..close()
+        };
+        let woke = Arc::new(AtomicBool::new(false));
+        let woke_thread = Arc::clone(&woke);
+        engine.set_async_wake_callback(Some(Arc::new(move || {
+            woke_thread.store(true, Ordering::SeqCst);
+        })));
+
+        let sid = engine.create_session("com.example.async");
+        for ch in b"shi" {
+            let _ = engine.process_key(sid, ascii(*ch), 1_700_000_000);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut updated = None;
+        while Instant::now() < deadline {
+            if let Some(resp) = engine.poll_async_rerank(sid) {
+                updated = Some(resp);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            updated.is_some(),
+            "async CPU rerank result should be delivered through poll_async_rerank"
+        );
+        assert!(
+            woke.load(Ordering::SeqCst),
+            "background CPU reranker should invoke the wake callback"
+        );
+        assert!(!engine.has_pending_async_work(sid));
     }
 
     #[test]

@@ -154,8 +154,8 @@ public:
     /// Hot-reloads `config.toml`, dictionaries, and packs (`chime_reload_assets`).
     void reloadAssets();
 
-    /// Registers a thread-safe wake callback invoked when async rerank work lands. On Linux the
-    /// engine is offline so the C ABI never invokes it; callers still wire it for parity.
+    /// Registers a thread-safe wake callback invoked when async rerank work lands (CPU reranker
+    /// on Linux, Metal worker on macOS).
     void registerWakeCallback(std::function<void()> callback);
 
     /// Polls completed async Stage-2 rerank work (`valid == false` when no update is ready).

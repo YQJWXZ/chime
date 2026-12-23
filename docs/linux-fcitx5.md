@@ -239,11 +239,15 @@ file, and `packaging/linux/README.md` documents the same setup.
 - **Optional CPU neural rerank (experimental)**: the Linux build includes the pure-Rust
   `neural-cpu` backend. It stays in Stage-1 mode until a compatible text reranker bundle
   (`config.json`, `vocab.json`, `model.safetensors`) is placed in
-  `${XDG_DATA_HOME:-~/.local/share}/chime/neural/` (or `<resources>/neural/`), and scores
-  synchronously on the main thread. Set `cpu_rerank_enabled = false` in
-  `~/.config/chime/config.toml` to disable it explicitly. Missing or invalid bundles fall back to
-  Stage-1 automatically. Pinyin-conditioned (`pinyin_char_v1`) bundles are not supported by this
-  plain-text scoring path.
+  `${XDG_DATA_HOME:-~/.local/share}/chime/neural/` (or `<resources>/neural/`), and then scores
+  candidates asynchronously on a background worker so keystrokes stay on the Stage-1 path.
+  Completed reranks are pushed back via the wake callback and applied when Fcitx5 polls; this
+  delivery requires Fcitx5 `>= 5.1.9` (the version with a cross-thread `EventDispatcher`). On
+  older Fcitx5 builds async results cannot wake the UI, so set `cpu_rerank_enabled = false` in
+  `~/.config/chime/config.toml` to avoid background CPU work. The worker reuses a per-prefix KV
+  cache across candidates and calls and coalesces queued keystroke generations per session.
+  Missing or invalid bundles fall back to Stage-1 automatically. Pinyin-conditioned
+  (`pinyin_char_v1`) bundles are not supported by this plain-text scoring path.
 - **No voice / rewrite**: voice dictation and AI rewrite are still macOS-only.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
@@ -341,7 +345,8 @@ the headless Fcitx5 D-Bus end-to-end suite (`make fcitx5-e2e`). The addon suppor
 
 Remaining follow-up work:
 
-- Async CPU rerank worker / latency optimization for full-size models (ADR Phase 4 follow-up);
-  current CPU scoring is synchronous and meant for evaluation with compact or full bundles.
+- Further CPU rerank latency tuning/benchmarks on full-size bundles (the async worker, prefix
+  cache, and unrolled weight dot products are now in place; CPU scores still run on one worker
+  thread).
 - IBus frontend for stock Ubuntu/GNOME sessions (ADR Phase 3 second host).
 - Voice dictation and rewrite ports (deferred, ADR Phase 5).

@@ -328,9 +328,15 @@ pub unsafe extern "C" fn chime_sync_context_ex(
 /// The callback MUST be non-blocking and thread-safe (e.g., `DispatchQueue.main.async`).
 pub type ChimeAsyncWakeCallbackFn = unsafe extern "C" fn(ctx: *mut c_void);
 
-#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    feature = "neural-cpu"
+))]
 struct SendWakeCtx(*mut c_void);
-#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    feature = "neural-cpu"
+))]
 impl SendWakeCtx {
     const fn as_ptr(&self) -> *mut c_void {
         self.0
@@ -338,13 +344,20 @@ impl SendWakeCtx {
 }
 // SAFETY: Caller guarantees `ctx` remains valid and thread-safe until unregistered (pass `NULL`
 // callback) or engine destruction.
-#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    feature = "neural-cpu"
+))]
 unsafe impl Send for SendWakeCtx {}
-#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    feature = "neural-cpu"
+))]
 unsafe impl Sync for SendWakeCtx {}
 
-/// Registers (or clears when `cb` is `NULL`) a push-notification callback invoked from the GPU
-/// worker thread whenever an async result is ready to poll (`clade:RFC-64` M4.2).
+/// Registers (or clears when `cb` is `NULL`) a push-notification callback invoked from the
+/// background neural worker thread whenever an async result is ready to poll (`clade:RFC-64`
+/// M4.2).
 ///
 /// # Safety
 ///
@@ -356,7 +369,10 @@ pub unsafe extern "C" fn chime_register_async_wake_callback(
     ctx: *mut c_void,
     cb: Option<ChimeAsyncWakeCallbackFn>,
 ) {
-    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[cfg(any(
+        all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+        feature = "neural-cpu"
+    ))]
     {
         let wrapped = cb.map(|cb_fn| {
             let wake_ctx = SendWakeCtx(ctx);
@@ -375,7 +391,10 @@ pub unsafe extern "C" fn chime_register_async_wake_callback(
             });
         }
     }
-    #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
+    #[cfg(not(any(
+        all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+        feature = "neural-cpu"
+    )))]
     let _ = (engine, ctx, cb);
 }
 

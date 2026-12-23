@@ -190,11 +190,7 @@ impl LinearWeights {
                 let mut out = vec![0.0f32; *rows];
                 for (r, slot) in out.iter_mut().enumerate() {
                     let row = &data[r * cols..(r + 1) * cols];
-                    let mut acc = 0.0f32;
-                    for (&w, &v) in row.iter().zip(x) {
-                        acc = w.mul_add(v, acc);
-                    }
-                    *slot = acc;
+                    *slot = dense_dot(row, x);
                 }
                 out
             }
@@ -209,26 +205,54 @@ impl LinearWeights {
                 biases,
             } => {
                 debug_assert_eq!(x.len(), *cols);
-                let n_groups = cols / group_size;
                 let mut out = vec![0.0f32; *rows];
                 for (r, slot) in out.iter_mut().enumerate() {
-                    let mut acc = 0.0f32;
-                    for g in 0..n_groups {
-                        let base = g * group_size;
-                        let mut dot = 0.0f32;
-                        let mut x_sum = 0.0f32;
-                        for (j, &xv) in x[base..base + group_size].iter().enumerate() {
-                            let q = extract_q(words, *words_per_row, r, base + j, *bits);
-                            dot = f32::from(q).mul_add(xv, dot);
-                            x_sum += xv;
-                        }
-                        let s = scales[r * n_groups + g];
-                        let b = biases[r * n_groups + g];
-                        acc = dot.mul_add(s, x_sum.mul_add(b, acc));
-                    }
-                    *slot = acc;
+                    *slot = quant_row_dot(
+                        r,
+                        *cols,
+                        *bits,
+                        *group_size,
+                        *words_per_row,
+                        words,
+                        scales,
+                        biases,
+                        x,
+                    );
                 }
                 out
+            }
+        }
+    }
+
+    /// Returns dot(`weight[row, :]`, `x`) without allocating a dequantized row copy.
+    pub(crate) fn dot_row(&self, row: usize, x: &[f32]) -> f32 {
+        match self {
+            Self::Dense { cols, data, .. } => {
+                debug_assert_eq!(x.len(), *cols);
+                dense_dot(&data[row * cols..(row + 1) * cols], x)
+            }
+            Self::Quant {
+                cols,
+                bits,
+                group_size,
+                words_per_row,
+                words,
+                scales,
+                biases,
+                ..
+            } => {
+                debug_assert_eq!(x.len(), *cols);
+                quant_row_dot(
+                    row,
+                    *cols,
+                    *bits,
+                    *group_size,
+                    *words_per_row,
+                    words,
+                    scales,
+                    biases,
+                    x,
+                )
             }
         }
     }
@@ -258,6 +282,93 @@ impl LinearWeights {
             }
         }
     }
+}
+
+/// Four-way unrolled dense dot product: breaks the serial FMA dependency chain and lets LLVM
+/// vectorize the hot matvec loop.
+#[inline]
+fn dense_dot(row: &[f32], x: &[f32]) -> f32 {
+    let mut acc0 = 0.0f32;
+    let mut acc1 = 0.0f32;
+    let mut acc2 = 0.0f32;
+    let mut acc3 = 0.0f32;
+    let (row_chunks, row_rem) = row.as_chunks::<4>();
+    let (x_chunks, x_rem) = x.as_chunks::<4>();
+    for (w, v) in row_chunks.iter().zip(x_chunks) {
+        acc0 = w[0].mul_add(v[0], acc0);
+        acc1 = w[1].mul_add(v[1], acc1);
+        acc2 = w[2].mul_add(v[2], acc2);
+        acc3 = w[3].mul_add(v[3], acc3);
+    }
+    let mut acc = (acc0 + acc1) + (acc2 + acc3);
+    for (&w, &v) in row_rem.iter().zip(x_rem) {
+        acc = w.mul_add(v, acc);
+    }
+    acc
+}
+
+/// Computes one quantized affine row dot product. When a quantization group is word-aligned
+/// (all supported Chime models: 4/8-bit with 32/64-element groups), packed words are unpacked
+/// sequentially without per-element bit-position division; otherwise it falls back to the
+/// generic extractor.
+#[allow(clippy::too_many_arguments, clippy::cast_possible_truncation)]
+fn quant_row_dot(
+    row: usize,
+    cols: usize,
+    bits: usize,
+    group_size: usize,
+    words_per_row: usize,
+    words: &[u32],
+    scales: &[f32],
+    biases: &[f32],
+    x: &[f32],
+) -> f32 {
+    let n_groups = cols / group_size;
+    let elems_per_word = 32 / bits;
+    let word_aligned_group = elems_per_word > 0
+        && group_size.is_multiple_of(elems_per_word)
+        && (group_size * bits).is_multiple_of(32);
+    let row_word_base = row * words_per_row;
+    let mut acc = 0.0f32;
+    if word_aligned_group {
+        let words_per_group = group_size / elems_per_word;
+        let mask = (1u32 << bits) - 1;
+        for g in 0..n_groups {
+            let x_group = &x[g * group_size..(g + 1) * group_size];
+            let x_sum: f32 = x_group.iter().sum();
+            let group_words = &words
+                [row_word_base + g * words_per_group..row_word_base + (g + 1) * words_per_group];
+            let mut dot = 0.0f32;
+            for (wi, &word) in group_words.iter().enumerate() {
+                let x_off = wi * elems_per_word;
+                let mut shift = 0u32;
+                for k in 0..elems_per_word {
+                    let q = f32::from(((word >> shift) & mask) as u8);
+                    dot = q.mul_add(x_group[x_off + k], dot);
+                    shift += bits as u32;
+                }
+            }
+            let s = scales[row * n_groups + g];
+            let b = biases[row * n_groups + g];
+            acc = dot.mul_add(s, x_sum.mul_add(b, acc));
+        }
+        return acc;
+    }
+
+    for g in 0..n_groups {
+        let base = g * group_size;
+        let mut dot = 0.0f32;
+        let mut x_sum = 0.0f32;
+        for (j, &xv) in x[base..base + group_size].iter().enumerate() {
+            let q = extract_q(words, words_per_row, row, base + j, bits);
+            dot = f32::from(q).mul_add(xv, dot);
+            x_sum += xv;
+        }
+        let s = scales[row * n_groups + g];
+        let b = biases[row * n_groups + g];
+        acc = dot.mul_add(s, x_sum.mul_add(b, acc));
+    }
+    acc
 }
 
 /// Extracts one `bits`-wide unsigned integer from an MLX packed `U32` weight row. Both 4- and
@@ -324,6 +435,7 @@ mod tests {
         // group0: (1+2+3+4)*0.5 = 5.0; group1: ((4+3+2+1)*0.25 + 4*1.0) = 2.5 + 4.0 = 6.5.
         let v = w.matvec(&x)[0];
         assert!((v - 11.5).abs() < 1e-6, "got {v}");
+        assert!((w.dot_row(0, &x) - v).abs() < 1e-6);
         let row = w.row(0);
         let dot: f32 = row.iter().zip(&x).map(|(a, b)| a * b).sum();
         assert!((dot - v).abs() < 1e-6);

@@ -32,7 +32,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    )
+))]
 use chime_decoder::apply_anti_jitter_freeze_window;
 pub use chime_decoder::{Candidate, NeuralReranker};
 use chime_decoder::{DecodeContext, IncrementalDecodeCache, LatticeDecoder, MatchKind};
@@ -50,6 +56,12 @@ use chime_neural::{AsyncRerankHandle, LoraMountSpec, Tier2Config};
 pub use chime_neural::{
     AsyncWakeCallback, VoiceLmRescueClient, VoiceLmRescueRequest, VoiceLmRescueResult,
 };
+#[cfg(all(
+    feature = "neural-cpu",
+    not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+))]
+/// Push-notification callback fired by the background CPU reranker when a result is ready.
+pub type AsyncWakeCallback = Arc<dyn Fn() + Send + Sync>;
 use chime_phonetics::{ShuangpinScheme, char_tone_mask_for_syllable, format_segmented_preedit};
 pub use chime_phonetics::{TouchKeyAlt, TouchKeyHint};
 use serde::{Deserialize, Serialize};
@@ -281,6 +293,12 @@ struct InputSession {
     pending_route_a_gen: Option<u64>,
     #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     pending_tier2_gen: Option<u64>,
+    /// Generation ID of an in-flight asynchronous CPU rerank batch for this session.
+    #[cfg(all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    ))]
+    pending_rerank_gen: Option<u64>,
     /// Last flushed ASCII word in inline-English mode for 2-token `<word> <num>` phrase capture
     /// (e.g. typing `phase 1`, `phase 2`, `RFC 121`).
     en_prev_word: Option<String>,
@@ -338,6 +356,11 @@ impl InputSession {
             pending_route_a_gen: None,
             #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
             pending_tier2_gen: None,
+            #[cfg(all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
+            pending_rerank_gen: None,
             last_voice_commit: None,
             last_voice_log_id: 0,
             observed_voice_edits: Vec::new(),
@@ -382,6 +405,13 @@ impl InputSession {
             self.last_route_a_checkpoint_len = 0;
             self.pending_route_a_gen = None;
             self.pending_tier2_gen = None;
+        }
+        #[cfg(all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        ))]
+        {
+            self.pending_rerank_gen = None;
         }
     }
 
@@ -457,17 +487,43 @@ fn append_block_sliding_window(
     entry.1 = now;
 }
 
-#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    )
+))]
 #[derive(Default)]
 struct AsyncWakeSlot(Option<AsyncWakeCallback>);
 
-#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    )
+))]
 impl std::fmt::Debug for AsyncWakeSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("AsyncWakeSlot")
             .field(&self.0.is_some())
             .finish()
     }
+}
+
+#[cfg(any(
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+    all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    )
+))]
+struct AsyncRerankOutcome {
+    session_id: u64,
+    generation_id: u64,
+    bonus_scores: Vec<f32>,
+    elapsed_ms: u64,
 }
 
 /// Core IME engine managing layered `mmap` lexicons, `SQLite` WAL user store, Stage-2 worker, and
@@ -487,13 +543,24 @@ pub struct ChimeEngine {
     decoder: LatticeDecoder,
     #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     async_reranker: Option<AsyncRerankHandle>,
-    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[cfg(any(
+        all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+        all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        )
+    ))]
     async_wake_cb: AsyncWakeSlot,
     #[cfg(all(
         feature = "neural-cpu",
         not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
     ))]
     cpu_reranker: Option<cpu_rerank::CpuRerankAdapter>,
+    #[cfg(all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    ))]
+    cpu_async_reranker: Option<cpu_rerank::CpuAsyncReranker>,
     installed_packs_count: usize,
     installed_packs_meta: Vec<InstalledPackSummary>,
     inline_english_mode: bool,
@@ -546,13 +613,24 @@ impl ChimeEngine {
             decoder: LatticeDecoder::new(),
             #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
             async_reranker: None,
-            #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+            #[cfg(any(
+                all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+                all(
+                    feature = "neural-cpu",
+                    not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+                )
+            ))]
             async_wake_cb: AsyncWakeSlot::default(),
             #[cfg(all(
                 feature = "neural-cpu",
                 not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
             ))]
             cpu_reranker: None,
+            #[cfg(all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
+            cpu_async_reranker: None,
             installed_packs_count: 0,
             installed_packs_meta: Vec::new(),
             inline_english_mode: false,
@@ -614,12 +692,26 @@ impl ChimeEngine {
         self.tuning
     }
 
-    /// Registers a push-notification callback fired by the background Metal GPU worker immediately
+    /// Registers a push-notification callback fired by the background neural worker immediately
     /// after emitting an async Route-A, rerank, or ghost result (`clade:RFC-64` M4.2).
-    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[cfg(any(
+        all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+        all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        )
+    ))]
     pub fn set_async_wake_callback(&mut self, cb: Option<AsyncWakeCallback>) {
         self.async_wake_cb.0.clone_from(&cb);
+        #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
         if let Some(worker) = self.async_reranker.as_ref() {
+            worker.set_wake_callback(cb);
+        }
+        #[cfg(all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        ))]
+        if let Some(worker) = self.cpu_async_reranker.as_ref() {
             worker.set_wake_callback(cb);
         }
     }
@@ -687,13 +779,24 @@ impl ChimeEngine {
             decoder: LatticeDecoder::new(),
             #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
             async_reranker: None,
-            #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+            #[cfg(any(
+                all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+                all(
+                    feature = "neural-cpu",
+                    not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+                )
+            ))]
             async_wake_cb: AsyncWakeSlot::default(),
             #[cfg(all(
                 feature = "neural-cpu",
                 not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
             ))]
             cpu_reranker: None,
+            #[cfg(all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
+            cpu_async_reranker: None,
             installed_packs_count: 0,
             installed_packs_meta: Vec::new(),
             inline_english_mode: false,
@@ -873,8 +976,11 @@ impl ChimeEngine {
             ))]
             {
                 // Drop any previous CPU model before loading its replacement to avoid holding two
-                // copies in RAM during hot reload.
+                // copies in RAM during hot reload. The decoder is deliberately left without a
+                // synchronous reranker: Stage-1 stays on the sub-millisecond frame-0 path while
+                // `CpuAsyncReranker` rescored candidates are applied later by `poll_async_rerank`.
                 self.decoder.set_reranker(None);
+                self.cpu_async_reranker = None;
                 self.cpu_reranker = None;
                 if self.config.cpu_rerank_enabled {
                     let user_neural_dir = dir.join("neural");
@@ -887,9 +993,13 @@ impl ChimeEngine {
                     };
                     if let Some(n_dir) = chosen_neural
                         && let Ok(adapter) = cpu_rerank::CpuRerankAdapter::load(&n_dir)
+                        && let Some(worker) = cpu_rerank::CpuAsyncReranker::spawn(
+                            adapter.clone(),
+                            self.async_wake_cb.0.clone(),
+                        )
                     {
-                        self.decoder.set_reranker(Some(Box::new(adapter.clone())));
                         self.cpu_reranker = Some(adapter);
+                        self.cpu_async_reranker = Some(worker);
                     }
                 }
             }
@@ -1799,54 +1909,99 @@ impl ChimeEngine {
                         || s.pending_tier2_gen == Some(s.generation_id))
             })
         }
-        #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
+        #[cfg(all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        ))]
+        {
+            self.sessions.iter().any(|s| {
+                s.id == session_id
+                    && !s.user_touched_candidates
+                    && s.pending_rerank_gen == Some(s.generation_id)
+            })
+        }
+        #[cfg(not(any(
+            all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+            all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            )
+        )))]
         {
             let _ = session_id;
             false
         }
     }
 
-    /// Polls completed asynchronous Stage-2 neural reranks and asynchronous Route A neural beam
-    /// decodes, applying the Anti-Jitter Freeze Window before refreshing the candidate bar.
-    #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
+    /// Polls completed asynchronous Stage-2 neural reranks and applies them to the active
+    /// candidate bar (with the Anti-Jitter Freeze Window).
+    #[cfg(not(any(
+        all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+        all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        )
+    )))]
     #[allow(clippy::unused_self)]
     pub const fn poll_async_rerank(&mut self, _session_id: u64) -> Option<EngineResponse> {
         None
     }
 
-    /// Returns `true` while an asynchronous Route A neural beam decode is still in flight for
-    /// `session_id`'s current keystroke generation.
-    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
-    #[must_use]
-    pub fn is_route_a_pending(&self, session_id: u64) -> bool {
-        self.sessions
-            .iter()
-            .any(|s| s.id == session_id && s.pending_route_a_gen == Some(s.generation_id))
-    }
-
-    /// Polls completed asynchronous Stage-2 neural reranks and asynchronous Route A neural beam
-    /// decodes, applying the Anti-Jitter Freeze Window before refreshing the candidate bar.
-    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
-    #[allow(clippy::too_many_lines)]
+    /// Polls completed asynchronous Stage-2 CPU reranks and applies them to the active candidate
+    /// bar (with the Anti-Jitter Freeze Window).
+    #[cfg(all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    ))]
     pub fn poll_async_rerank(&mut self, session_id: u64) -> Option<EngineResponse> {
-        let (results, route_a_results, ghost_results) = {
-            let worker = self.async_reranker.as_ref()?;
-            (
-                worker.drain_results(),
-                worker.drain_route_a_results(),
-                worker.drain_ghost_results(),
-            )
+        let outcomes: Vec<AsyncRerankOutcome> = {
+            let worker = self.cpu_async_reranker.as_ref()?;
+            worker
+                .drain_results()
+                .into_iter()
+                .map(|res| AsyncRerankOutcome {
+                    session_id: res.session_id,
+                    generation_id: res.generation_id,
+                    bonus_scores: res.bonus_scores,
+                    elapsed_ms: res.elapsed_ms,
+                })
+                .collect()
         };
-        if results.is_empty() && route_a_results.is_empty() && ghost_results.is_empty() {
+        if outcomes.is_empty() {
             return None;
         }
+        if !self.apply_async_rerank_outcomes(outcomes, session_id) {
+            return None;
+        }
+        let pos = self.sessions.iter().position(|s| s.id == session_id)?;
+        Some(self.build_snapshot(pos, true, String::new()))
+    }
 
+    #[cfg(any(
+        all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")),
+        all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        )
+    ))]
+    fn apply_async_rerank_outcomes(
+        &mut self,
+        outcomes: Vec<AsyncRerankOutcome>,
+        session_id: u64,
+    ) -> bool {
         let mut updated_for_target = false;
         let freeze_ms = self.config.anti_jitter_ms;
-        for res in results {
+        for res in outcomes {
             let Some(sess) = self.sessions.iter_mut().find(|s| s.id == res.session_id) else {
                 continue;
             };
+            #[cfg(all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
+            if sess.pending_rerank_gen == Some(res.generation_id) {
+                sess.pending_rerank_gen = None;
+            }
             // Drop stale reranks from earlier keystrokes, or freeze the entire bar once the user
             // has interacted with candidates, moved their cursor, picked a partial prefix, or
             // expanded the 5x5 grid (strict WYSIWYG lock!).
@@ -1924,6 +2079,46 @@ impl ChimeEngine {
                 updated_for_target = true;
             }
         }
+        updated_for_target
+    }
+
+    /// Returns `true` while an asynchronous Route A neural beam decode is still in flight for
+    /// `session_id`'s current keystroke generation.
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[must_use]
+    pub fn is_route_a_pending(&self, session_id: u64) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.id == session_id && s.pending_route_a_gen == Some(s.generation_id))
+    }
+
+    /// Polls completed asynchronous Stage-2 neural reranks and asynchronous Route A neural beam
+    /// decodes, applying the Anti-Jitter Freeze Window before refreshing the candidate bar.
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[allow(clippy::too_many_lines)]
+    pub fn poll_async_rerank(&mut self, session_id: u64) -> Option<EngineResponse> {
+        let (results, route_a_results, ghost_results) = {
+            let worker = self.async_reranker.as_ref()?;
+            (
+                worker.drain_results(),
+                worker.drain_route_a_results(),
+                worker.drain_ghost_results(),
+            )
+        };
+        if results.is_empty() && route_a_results.is_empty() && ghost_results.is_empty() {
+            return None;
+        }
+
+        let outcomes = results
+            .into_iter()
+            .map(|res| AsyncRerankOutcome {
+                session_id: res.session_id,
+                generation_id: res.generation_id,
+                bonus_scores: res.bonus_scores,
+                elapsed_ms: res.elapsed_ms,
+            })
+            .collect();
+        let mut updated_for_target = self.apply_async_rerank_outcomes(outcomes, session_id);
 
         let now_epoch_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3052,6 +3247,13 @@ impl ChimeEngine {
             self.sessions[idx].pending_route_a_gen = None;
             self.sessions[idx].pending_tier2_gen = None;
         }
+        #[cfg(all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        ))]
+        {
+            self.sessions[idx].pending_rerank_gen = None;
+        }
 
         if self.sessions[idx].raw_buffer.is_empty() {
             return self.recompute_empty_buffer(idx);
@@ -3156,6 +3358,11 @@ impl ChimeEngine {
         self.sessions[idx].tab_completion =
             extract_tab_only_completion(&mut self.sessions[idx].all_candidates);
         self.apply_emoji_suggestions(idx);
+        #[cfg(all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        ))]
+        self.dispatch_cpu_rerank(idx, &raw_clone, &effective_left);
 
         self.build_snapshot(idx, true, String::new())
     }

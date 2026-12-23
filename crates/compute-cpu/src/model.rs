@@ -1,12 +1,45 @@
 //! Qwen3/Qwen2.5 CPU forward pass and candidate scoring over loaded reranker weights.
 
-use std::path::Path;
+use std::{cell::RefCell, path::Path};
 
 use chime_compute::{ComputeError, RerankBackend, RerankBackendKind, RerankRequest};
 use chime_tensor::{CompactVocab, ModelConfig, load_tensor_f32};
 use safetensors::SafeTensors;
 
 use crate::weights::LinearWeights;
+
+/// Incremental per-layer KV cache for the shared-prefix scoring fast path.
+#[derive(Debug)]
+struct PrefixCache {
+    prefix_ids: Vec<u32>,
+    keys: Vec<Vec<f32>>,
+    values: Vec<Vec<f32>>,
+    len: usize,
+    last_hidden: Vec<f32>,
+}
+
+impl PrefixCache {
+    fn new(num_layers: usize) -> Self {
+        Self {
+            prefix_ids: Vec::new(),
+            keys: (0..num_layers).map(|_| Vec::new()).collect(),
+            values: (0..num_layers).map(|_| Vec::new()).collect(),
+            len: 0,
+            last_hidden: Vec::new(),
+        }
+    }
+
+    fn truncate(&mut self, prefix_len: usize, kv_dim: usize) {
+        let keep = prefix_len * kv_dim;
+        for keys in &mut self.keys {
+            keys.truncate(keep);
+        }
+        for values in &mut self.values {
+            values.truncate(keep);
+        }
+        self.len = prefix_len;
+    }
+}
 
 /// A loaded Qwen3/Qwen2.5 reranker model that runs inference entirely on the CPU.
 #[derive(Debug)]
@@ -21,6 +54,7 @@ pub struct CpuRerankModel {
     kv_dim: usize,
     head_dim: usize,
     rope_freqs: Vec<f32>,
+    prefix_cache: RefCell<PrefixCache>,
 }
 
 #[derive(Debug)]
@@ -224,6 +258,7 @@ impl CpuRerankModel {
             kv_dim,
             head_dim,
             rope_freqs: build_rope_freqs(&config, head_dim),
+            prefix_cache: RefCell::new(PrefixCache::new(config.num_hidden_layers)),
             config,
             vocab,
             embed,
@@ -378,6 +413,177 @@ impl CpuRerankModel {
         self.token_logprob(last, next_token)
     }
 
+    /// Runs one token through all decoder layers, appending its rotated K/V vectors to `cache` at
+    /// `position`, and returns the un-normalized hidden state for that position.
+    fn forward_token_with_cache(
+        &self,
+        token: u32,
+        position: usize,
+        cache: &mut PrefixCache,
+    ) -> Vec<f32> {
+        let eps = self.config.rms_norm_eps;
+        let n_heads = self.config.num_attention_heads;
+        let n_kv = self.config.num_key_value_heads;
+        let head_dim = self.head_dim;
+        let mut hidden = self.embed.row(token as usize);
+
+        for (layer_idx, layer) in self.layers.iter().enumerate() {
+            let normed = rms_norm(&hidden, &layer.input_norm, eps);
+            let mut q = layer.q_proj.matvec(&normed);
+            if let Some(weight) = &layer.q_norm {
+                apply_head_rms_norm(&mut q, n_heads, head_dim, weight, eps);
+            }
+            apply_rope(&mut q, n_heads, head_dim, &self.rope_freqs, position);
+
+            let mut k = layer.k_proj.matvec(&normed);
+            if let Some(weight) = &layer.k_norm {
+                apply_head_rms_norm(&mut k, n_kv, head_dim, weight, eps);
+            }
+            apply_rope(&mut k, n_kv, head_dim, &self.rope_freqs, position);
+            let v = layer.v_proj.matvec(&normed);
+
+            cache.keys[layer_idx].extend_from_slice(&k);
+            cache.values[layer_idx].extend_from_slice(&v);
+            let attn = self.attention_step(
+                &q,
+                &cache.keys[layer_idx],
+                &cache.values[layer_idx],
+                position,
+            );
+            let delta = layer.o_proj.matvec(&attn);
+            for (hidden_i, &d_i) in hidden.iter_mut().zip(&delta) {
+                *hidden_i += d_i;
+            }
+
+            let normed = rms_norm(&hidden, &layer.post_norm, eps);
+            let gate = layer.gate_proj.matvec(&normed);
+            let up = layer.up_proj.matvec(&normed);
+            let mut mlp = Vec::with_capacity(gate.len());
+            for (&g, &u) in gate.iter().zip(&up) {
+                let silu = g / (1.0 + (-g).exp());
+                mlp.push(silu * u);
+            }
+            let down = layer.down_proj.matvec(&mlp);
+            for (hidden_i, &d_i) in hidden.iter_mut().zip(&down) {
+                *hidden_i += d_i;
+            }
+        }
+        hidden
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attention_step(
+        &self,
+        q: &[f32],
+        k_cache: &[f32],
+        v_cache: &[f32],
+        position: usize,
+    ) -> Vec<f32> {
+        let n_heads = self.config.num_attention_heads;
+        let n_kv = self.config.num_key_value_heads;
+        let head_dim = self.head_dim;
+        let kv_dim = self.kv_dim;
+        let heads_per_kv = n_heads / n_kv;
+        let scale = 1.0 / sqrt_f32(head_dim);
+        let mut out = vec![0.0f32; self.q_dim];
+        let mut scores = vec![0.0f32; position + 1];
+
+        for h in 0..n_heads {
+            let kvh = h / heads_per_kv;
+            let qh = &q[h * head_dim..(h + 1) * head_dim];
+            for (s, score_slot) in scores.iter_mut().enumerate() {
+                let kh = &k_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
+                let mut dot = 0.0f32;
+                for (&qv, &kv) in qh.iter().zip(kh) {
+                    dot = qv.mul_add(kv, dot);
+                }
+                *score_slot = dot * scale;
+            }
+            let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut denom = 0.0f32;
+            for score in &mut scores {
+                *score = (*score - max).exp();
+                denom += *score;
+            }
+            let inv = 1.0 / denom;
+            let out_head = &mut out[h * head_dim..(h + 1) * head_dim];
+            for (s, &w) in scores.iter().enumerate() {
+                let weight = w * inv;
+                let vh = &v_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
+                for (slot, &v) in out_head.iter_mut().zip(vh) {
+                    *slot = v.mul_add(weight, *slot);
+                }
+            }
+        }
+        out
+    }
+
+    /// Ensures `prefix_cache` holds the exact prefix K/V state for `prefix_ids`, reusing it when
+    /// consecutive scoring calls share the same left context.
+    fn ensure_prefix_cache(&self, prefix_ids: &[u32]) {
+        let kv_dim = self.kv_dim;
+        let prefix_len = prefix_ids.len();
+        let mut cache = self.prefix_cache.borrow_mut();
+        if cache.prefix_ids == prefix_ids && !cache.last_hidden.is_empty() {
+            cache.truncate(prefix_len, kv_dim);
+            return;
+        }
+
+        cache.prefix_ids.clear();
+        cache.prefix_ids.extend_from_slice(prefix_ids);
+        for layer_cache in &mut cache.keys {
+            layer_cache.clear();
+        }
+        for layer_cache in &mut cache.values {
+            layer_cache.clear();
+        }
+        cache.len = 0;
+        cache.last_hidden.clear();
+        for (position, &token) in prefix_ids.iter().enumerate() {
+            let raw = self.forward_token_with_cache(token, position, &mut cache);
+            if position + 1 == prefix_len {
+                cache.last_hidden = rms_norm(&raw, &self.final_norm, self.config.rms_norm_eps);
+            }
+        }
+        cache.len = prefix_len;
+    }
+
+    fn score_one_cached(
+        &self,
+        cache: &mut PrefixCache,
+        candidate: &[u32],
+        closure_ids: &[u32],
+        closure_weight: f32,
+    ) -> Result<f32, ComputeError> {
+        let eps = self.config.rms_norm_eps;
+        let mut score = self.token_logprob(&cache.last_hidden, candidate[0])?;
+        let mut last_normed = Vec::new();
+        for (idx, &token) in candidate.iter().enumerate() {
+            let position = cache.len;
+            let raw = self.forward_token_with_cache(token, position, cache);
+            cache.len += 1;
+            let normed = rms_norm(&raw, &self.final_norm, eps);
+            if idx + 1 < candidate.len() {
+                score += self.token_logprob(&normed, candidate[idx + 1])?;
+            }
+            last_normed = normed;
+        }
+        if closure_weight > 0.0 && !closure_ids.is_empty() {
+            let mut closure_probs = Vec::with_capacity(closure_ids.len());
+            for &closure_token in closure_ids {
+                closure_probs.push(self.token_logprob(&last_normed, closure_token)?);
+            }
+            let max = closure_probs
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let sum: f32 = closure_probs.iter().map(|&p| (p - max).exp()).sum::<f32>();
+            let logsumexp = max + sum.ln();
+            score += closure_weight * logsumexp.clamp(-9.5, 0.0);
+        }
+        Ok(score)
+    }
+
     /// Scores `candidate_ids` given a non-empty `prefix_ids` using the same token log-probability
     /// accumulation as Metal's `score_candidates_with_closure`.
     ///
@@ -389,11 +595,13 @@ impl CpuRerankModel {
     /// Empty candidates score `0.0` (matching the Metal backend's zero-length guard). Results are
     /// returned in the same order as `candidate_ids`.
     ///
+    /// Prefix K/V state is computed once per unique prefix and reused across all candidates in the
+    /// batch (and across consecutive calls with the same left context).
+    ///
     /// # Errors
     ///
     /// Returns [`ComputeError::InvalidInput`] for empty prefix, out-of-range token IDs, or a
     /// non-finite closure weight/prefix problem.
-    #[allow(clippy::too_many_lines)]
     pub fn score_candidates_with_closure(
         &self,
         prefix_ids: &[u32],
@@ -425,37 +633,20 @@ impl CpuRerankModel {
             }
         }
 
+        self.ensure_prefix_cache(prefix_ids);
         let prefix_len = prefix_ids.len();
+        let kv_dim = self.kv_dim;
         let mut scores = Vec::with_capacity(candidate_ids.len());
         for candidate in candidate_ids {
             if candidate.is_empty() {
                 scores.push(0.0);
                 continue;
             }
-            let mut sequence = Vec::with_capacity(prefix_len + candidate.len());
-            sequence.extend_from_slice(prefix_ids);
-            sequence.extend_from_slice(candidate);
-            let hidden = self.forward_hidden_normed(&sequence)?;
-
-            let mut score = self.token_logprob(&hidden[prefix_len - 1], candidate[0])?;
-            for s in 1..candidate.len() {
-                score += self.token_logprob(&hidden[prefix_len + s - 1], candidate[s])?;
-            }
-            if closure_weight > 0.0 && !closure_ids.is_empty() {
-                let last = &hidden[prefix_len + candidate.len() - 1];
-                let mut closure_probs = Vec::with_capacity(closure_ids.len());
-                for &closure_token in closure_ids {
-                    closure_probs.push(self.token_logprob(last, closure_token)?);
-                }
-                let max = closure_probs
-                    .iter()
-                    .copied()
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let sum: f32 = closure_probs.iter().map(|&p| (p - max).exp()).sum::<f32>();
-                let logsumexp = max + sum.ln();
-                score += closure_weight * logsumexp.clamp(-9.5, 0.0);
-            }
-            scores.push(score);
+            let mut cache = self.prefix_cache.borrow_mut();
+            cache.truncate(prefix_len, kv_dim);
+            let result = self.score_one_cached(&mut cache, candidate, closure_ids, closure_weight);
+            cache.truncate(prefix_len, kv_dim);
+            scores.push(result?);
         }
         Ok(scores)
     }
@@ -488,11 +679,7 @@ impl CpuRerankModel {
     fn token_logprob(&self, hidden: &[f32], token: u32) -> Result<f32, ComputeError> {
         let idx = token as usize;
         if let Some(log_z) = self.config.snlm_log_z {
-            let row = self.embed.row(idx);
-            let mut dot = 0.0f32;
-            for (&h, &w) in hidden.iter().zip(&row) {
-                dot = h.mul_add(w, dot);
-            }
+            let dot = self.embed.dot_row(idx, hidden);
             return Ok(dot - log_z);
         }
         let logits = match &self.lm_head {

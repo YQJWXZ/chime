@@ -256,8 +256,9 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
         });
     }
 #else
-    // Fcitx5 < 5.1.9 cannot marshal async wakeups onto its event loop; the portable Linux
-    // build has no async neural worker yet, so there is no callback to register.
+    // Fcitx5 < 5.1.9 cannot marshal async wakeups onto its event loop; the CPU worker's result
+    // is drained opportunistically on the next scheduled poll (async rerank delivery requires
+    // Fcitx5 >= 5.1.9, otherwise disable `cpu_rerank_enabled` and rely on Stage-1).
     (void)weakAlive;
 #endif
 
@@ -778,8 +779,9 @@ void ChimeAddon::scheduleAsyncPoll() {
         pollAsyncForAllContexts();
     });
 #else
-    // Fcitx5 < 5.1.9 has no cross-thread EventDispatcher. The portable Linux build currently
-    // never reports pending async work (no neural backend), so there is nothing to poll yet.
+    // Fcitx5 < 5.1.9 has no cross-thread EventDispatcher. Poll immediately as a best-effort
+    // drain so stale CPU rerank results never accumulate in the engine queue.
+    pollAsyncForAllContexts();
 #endif
 }
 

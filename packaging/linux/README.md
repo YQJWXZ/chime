@@ -101,5 +101,6 @@ When Shift tap works, the Chime status reads `拼 (英)` (not `en` from `keyboar
 
 - Linux build uses `chime-ffi --no-default-features --features neural-cpu`: optional pure-Rust
   CPU neural reranking when a compatible bundle is placed in `~/.local/share/chime/neural/`
-  (Stage-1 fallback otherwise); voice input and AI rewrite are not available.
+  (background async worker with wake/poll delivery on Fcitx5 >= 5.1.9; Stage-1 fallback
+  otherwise); voice input and AI rewrite are not available.
 - Only the Fcitx5 host is implemented (no IBus engine yet).

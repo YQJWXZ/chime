@@ -138,6 +138,48 @@ fn closure_weight_adds_clamped_logsumexp_over_closure_tokens() {
 }
 
 #[test]
+fn alternating_prefixes_reuse_cached_kv_without_stale_state() {
+    let (_dir, model) = demo_model();
+    let vocab = model.vocab();
+    let prefix_a = vocab.encode("端侧", true);
+    let prefix_b = vocab.encode("今天", true);
+    let candidates_a = vec![vocab.encode("量化", false), vocab.encode("亮化", false)];
+    let candidates_b = vec![vocab.encode("使用", false), vocab.encode("模型", false)];
+
+    let a1 = model
+        .score_candidates(&prefix_a, &candidates_a)
+        .expect("score a1");
+    let b1 = model
+        .score_candidates(&prefix_b, &candidates_b)
+        .expect("score b1");
+    let a2 = model
+        .score_candidates(&prefix_a, &candidates_a)
+        .expect("score a2");
+    let b2 = model
+        .score_candidates(&prefix_b, &candidates_b)
+        .expect("score b2");
+    assert_eq!(a1, a2);
+    assert_eq!(b1, b2);
+    assert_ne!(a1, b1);
+}
+
+#[test]
+fn reverse_tags_within_boundary() {
+    let (_dir, model) = demo_model();
+    let vocab = model.vocab();
+    let prefix = vocab.encode("端侧", true);
+    let candidates = vec![vocab.encode("量化", false), vocab.encode("量化模型", false)];
+    let forward = model
+        .score_candidates(&prefix, &candidates)
+        .expect("forward");
+    let reverse = model
+        .score_candidates(&prefix, &[candidates[1].clone(), candidates[0].clone()])
+        .expect("reverse");
+    assert!((forward[0] - reverse[1]).abs() < 1e-6);
+    assert!((forward[1] - reverse[0]).abs() < 1e-6);
+}
+
+#[test]
 fn preserves_candidate_order_and_rejects_invalid_inputs() {
     let (_dir, model) = demo_model();
     let vocab = model.vocab();
