@@ -152,6 +152,7 @@ dependencies = [
  "chime-compute",
  "chime-tensor",
  "safetensors",
+ "serde",
  "serde_json",
  "tempfile",
 ]

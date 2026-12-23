@@ -717,7 +717,7 @@ impl RerankBackend for CpuRerankModel {
     }
 }
 
-fn validate_config(config: &ModelConfig) -> Result<(), ComputeError> {
+pub(crate) fn validate_config(config: &ModelConfig) -> Result<(), ComputeError> {
     if config.vocab_size == 0
         || config.hidden_size == 0
         || config.intermediate_size == 0
@@ -766,7 +766,7 @@ fn validate_config(config: &ModelConfig) -> Result<(), ComputeError> {
     Ok(())
 }
 
-fn load_linear(
+pub(crate) fn load_linear(
     st: &SafeTensors<'_>,
     prefix: &str,
     rows: usize,
@@ -783,7 +783,7 @@ fn load_linear(
     LinearWeights::load(st, prefix, rows, cols, bits, group_size)
 }
 
-fn load_norm(
+pub(crate) fn load_norm(
     st: &SafeTensors<'_>,
     name: &str,
     expected_len: usize,
@@ -798,7 +798,7 @@ fn load_norm(
     Ok(data)
 }
 
-fn load_optional_norm(
+pub(crate) fn load_optional_norm(
     st: &SafeTensors<'_>,
     name: &str,
     expected_len: usize,
@@ -810,7 +810,7 @@ fn load_optional_norm(
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn build_rope_freqs(config: &ModelConfig, head_dim: usize) -> Vec<f32> {
+pub(crate) fn build_rope_freqs(config: &ModelConfig, head_dim: usize) -> Vec<f32> {
     let half = head_dim / 2;
     (0..half)
         .map(|i| {
@@ -821,14 +821,20 @@ fn build_rope_freqs(config: &ModelConfig, head_dim: usize) -> Vec<f32> {
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn rms_norm(x: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
+pub(crate) fn rms_norm(x: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
     let mean_sq = x.iter().map(|&v| v * v).sum::<f32>() / x.len() as f32;
     let inv = 1.0 / (mean_sq + eps).sqrt();
     x.iter().zip(weight).map(|(&v, &w)| v * inv * w).collect()
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn apply_rope(vec: &mut [f32], n_heads: usize, head_dim: usize, freqs: &[f32], pos: usize) {
+pub(crate) fn apply_rope(
+    vec: &mut [f32],
+    n_heads: usize,
+    head_dim: usize,
+    freqs: &[f32],
+    pos: usize,
+) {
     let half = head_dim / 2;
     let pos_f = pos as f32;
     for h in 0..n_heads {
@@ -844,7 +850,13 @@ fn apply_rope(vec: &mut [f32], n_heads: usize, head_dim: usize, freqs: &[f32], p
     }
 }
 
-fn apply_head_rms_norm(vec: &mut [f32], n_heads: usize, head_dim: usize, weight: &[f32], eps: f32) {
+pub(crate) fn apply_head_rms_norm(
+    vec: &mut [f32],
+    n_heads: usize,
+    head_dim: usize,
+    weight: &[f32],
+    eps: f32,
+) {
     for h in 0..n_heads {
         let start = h * head_dim;
         let normed = rms_norm(&vec[start..start + head_dim], weight, eps);
@@ -853,6 +865,6 @@ fn apply_head_rms_norm(vec: &mut [f32], n_heads: usize, head_dim: usize, weight:
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn sqrt_f32(value: usize) -> f32 {
+pub(crate) fn sqrt_f32(value: usize) -> f32 {
     (value as f32).sqrt()
 }

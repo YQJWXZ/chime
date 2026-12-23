@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+mod generator;
+#[cfg(test)]
+mod generator_tests;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -14,4 +17,4 @@ mod weights;
 
 pub use chime_compute::ComputeError;
 
-pub use crate::model::CpuRerankModel;
+pub use crate::{generator::CpuQwen3Generator, model::CpuRerankModel};
