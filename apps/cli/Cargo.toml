@@ -18,11 +18,13 @@ anyhow = { workspace = true }
 chime-core = { workspace = true }
 chime-decoder = { workspace = true }
 chime-lexicon = { workspace = true }
-chime-neural = { workspace = true }
 chime-phonetics = { workspace = true }
-chime-rewrite = { workspace = true }
-chime-voice = { workspace = true }
 clap = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+chime-neural = { workspace = true }
+chime-rewrite = { workspace = true }
+chime-voice = { workspace = true }

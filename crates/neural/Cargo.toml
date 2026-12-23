@@ -9,7 +9,7 @@ description = "Sub-10ms on-device Qwen2.5-arch Safetensors SLM reranker with Pre
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 chime-metal = { workspace = true }
 chime-phonetics = { workspace = true }
 half = { workspace = true }
@@ -21,5 +21,5 @@ serde_json = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
 tempfile = { workspace = true }

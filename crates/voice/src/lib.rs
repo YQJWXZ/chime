@@ -9,6 +9,7 @@
 //! - Supports native punctuation, ITN, bilingual ZH/EN code-switching, streaming live preview, and
 //!   read-only personal-entity system prompt biasing.
 
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 #![forbid(unsafe_code)]
 
 mod edit_tagger;

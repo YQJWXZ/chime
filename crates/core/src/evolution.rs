@@ -129,6 +129,7 @@ const VOICE_CANARY_SENTENCES: &[&str] = &[
 
 /// 24 general Chinese & bilingual replay sentences mixed (`>= 50%`) into nightly `BI-12L`
 /// Micro-LoRA batches to strictly prevent catastrophic forgetting (`clade:RFC-121` Failure Mode 1).
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 const GENERAL_REPLAY_SENTENCES: &[&str] = &[
     "今天下午三点半我们一起评审新的技术方案。",
     "系统默认百分之百离线运行，所有数据只保存在本地。",
@@ -629,13 +630,18 @@ pub fn run_nightly_evolution(
     let train_pairs = all_pairs;
 
     // 5. Stage 1-B Step 2: Optional pure-Rust/Metal `BI-12L` top-4-layer `r=4` Micro-LoRA.
+    #[allow(unused_mut)]
     let mut lora_trained = false;
+    #[allow(unused_mut)]
     let mut lora_steps = 0usize;
+    #[allow(unused_mut)]
     let mut lora_loss_before = 0.0_f32;
+    #[allow(unused_mut)]
     let mut lora_loss_after = 0.0_f32;
+    #[allow(unused_mut)]
     let mut staged_lora_path: Option<PathBuf> = None;
 
-    #[cfg(feature = "neural-mlx")]
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     if opts.enable_lora
         && chime_neural::is_metal_available()
         && let Some(base_dir) = app_support_dir
@@ -670,7 +676,7 @@ pub fn run_nightly_evolution(
             }
         }
     }
-    #[cfg(not(feature = "neural-mlx"))]
+    #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
     let _ = cancel;
 
     // 6. Stage 3: Local Shadow Champion-vs-Challenger Dual-Gate (`< 3s`).

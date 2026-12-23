@@ -3,6 +3,8 @@
 //! Isolates the minimal `objc2-metal` `unsafe` FFI boundary in one crate so all higher-level
 //! Chime crates remain `#![forbid(unsafe_code)]`.
 
+#![cfg(any(target_os = "macos", target_os = "ios"))]
+
 pub mod asr;
 pub mod bpe;
 pub mod buffer;

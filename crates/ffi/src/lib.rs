@@ -1,7 +1,7 @@
 //! Narrow C-ABI hourglass waist bridging `chime-core` to Swift 6 (`@MainActor` `AppKit`/IMK
 //! on `macOS` and pure `UIKit` keyboard extension on `iOS`).
 
-#[cfg(feature = "voice-mlx")]
+#[cfg(all(feature = "voice-mlx", any(target_os = "macos", target_os = "ios")))]
 mod voice;
 
 use std::{
@@ -17,7 +17,7 @@ use chime_core::{
     TouchKeyHint,
 };
 use serde::Deserialize;
-#[cfg(feature = "voice-mlx")]
+#[cfg(all(feature = "voice-mlx", any(target_os = "macos", target_os = "ios")))]
 pub use voice::*;
 
 /// Opaque handle owned by Swift's `@MainActor final class ChimeEngineBridge`.
@@ -287,9 +287,9 @@ pub unsafe extern "C" fn chime_sync_context_ex(
 /// The callback MUST be non-blocking and thread-safe (e.g., `DispatchQueue.main.async`).
 pub type ChimeAsyncWakeCallbackFn = unsafe extern "C" fn(ctx: *mut c_void);
 
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 struct SendWakeCtx(*mut c_void);
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 impl SendWakeCtx {
     const fn as_ptr(&self) -> *mut c_void {
         self.0
@@ -297,9 +297,9 @@ impl SendWakeCtx {
 }
 // SAFETY: Caller guarantees `ctx` remains valid and thread-safe until unregistered (pass `NULL`
 // callback) or engine destruction.
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 unsafe impl Send for SendWakeCtx {}
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 unsafe impl Sync for SendWakeCtx {}
 
 /// Registers (or clears when `cb` is `NULL`) a push-notification callback invoked from the GPU
@@ -315,7 +315,7 @@ pub unsafe extern "C" fn chime_register_async_wake_callback(
     ctx: *mut c_void,
     cb: Option<ChimeAsyncWakeCallbackFn>,
 ) {
-    #[cfg(feature = "neural-mlx")]
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     {
         let wrapped = cb.map(|cb_fn| {
             let wake_ctx = SendWakeCtx(ctx);
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn chime_register_async_wake_callback(
             });
         }
     }
-    #[cfg(not(feature = "neural-mlx"))]
+    #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
     let _ = (engine, ctx, cb);
 }
 
@@ -1429,11 +1429,11 @@ pub extern "C" fn chime_rewrite_worker_main() -> i32 {
 /// that many seconds of inactivity; `clade:DES-409`).
 #[unsafe(no_mangle)]
 pub extern "C" fn chime_rewrite_worker_main_with_timeout(idle_timeout_secs: u64) -> i32 {
-    #[cfg(feature = "rewrite-mlx")]
+    #[cfg(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios")))]
     {
         chime_rewrite::run_worker_main_with_idle_timeout(idle_timeout_secs)
     }
-    #[cfg(not(feature = "rewrite-mlx"))]
+    #[cfg(not(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios"))))]
     {
         let _ = idle_timeout_secs;
         1
@@ -1452,7 +1452,7 @@ pub unsafe extern "C" fn chime_classify_selection_intent(
     spoken_utterance: *const c_char,
     explicit_rewrite: bool,
 ) -> i32 {
-    #[cfg(feature = "rewrite-mlx")]
+    #[cfg(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios")))]
     {
         if selected_text.is_null() || spoken_utterance.is_null() {
             return i32::from(explicit_rewrite);
@@ -1477,7 +1477,7 @@ pub unsafe extern "C" fn chime_classify_selection_intent(
             chime_rewrite::SelectionIntent::DirectReplace => 0,
         }
     }
-    #[cfg(not(feature = "rewrite-mlx"))]
+    #[cfg(not(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios"))))]
     {
         let _ = (selected_text, spoken_utterance);
         i32::from(explicit_rewrite)
@@ -1517,13 +1517,13 @@ pub unsafe extern "C" fn chime_voice_polish_text(
             .into_owned()
     };
 
-    #[cfg(feature = "voice-mlx")]
+    #[cfg(all(feature = "voice-mlx", any(target_os = "macos", target_os = "ios")))]
     {
         let style = chime_voice::VoiceOutputStyle::from_config_str(&style_str);
         let final_text = chime_voice::polish_voice_transcript(trimmed, style, pangu_spacing);
         to_c_string(&final_text)
     }
-    #[cfg(not(feature = "voice-mlx"))]
+    #[cfg(not(all(feature = "voice-mlx", any(target_os = "macos", target_os = "ios"))))]
     {
         let _ = (style_str, pangu_spacing);
         to_c_string(trimmed)

@@ -109,7 +109,7 @@ pub unsafe extern "C" fn chime_voice_attach_engine(
     // SAFETY: Caller contract.
     unsafe {
         with_voice_ref(voice, false, |coord| {
-            #[cfg(feature = "neural-mlx")]
+            #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
             {
                 // SAFETY: Caller guarantees `engine` is valid while attaching.
                 let eng = &(*engine).inner;
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn chime_voice_attach_engine(
                 })));
                 true
             }
-            #[cfg(not(feature = "neural-mlx"))]
+            #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
             {
                 let _ = (coord, engine);
                 false

@@ -3,13 +3,13 @@
 //! pruning.
 
 use std::collections::HashMap;
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 use std::time::Duration;
 
 use chime_lexicon::Lexicon;
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 use chime_lexicon::UserStore;
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 use chime_neural::AsyncRerankHandle;
 
 use crate::{ChimeEngine, discover_installed_packs};
@@ -495,7 +495,7 @@ impl ChimeEngine {
     /// Returns a thread-safe client handle (`0 MB` extra memory) for dispatching voice LM
     /// surprisal & phonetically-constrained homophone rescue jobs directly to the single resident
     /// `BI-12L` Metal actor (`clade:RFC-99` P0).
-    #[cfg(feature = "neural-mlx")]
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     #[must_use]
     pub fn voice_lm_rescue_client(&self) -> Option<chime_neural::VoiceLmRescueClient> {
         self.async_reranker
@@ -534,12 +534,12 @@ impl ChimeEngine {
         if native_written {
             return apply_variants(text);
         }
-        #[cfg(not(feature = "neural-mlx"))]
+        #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
         {
             let _ = session_id;
             apply_variants(text)
         }
-        #[cfg(feature = "neural-mlx")]
+        #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
         {
             let Some(worker) = self.async_reranker.as_ref() else {
                 return apply_variants(text);
@@ -1754,7 +1754,7 @@ pub(crate) fn strip_custom_voice_fillers(input: &str, custom_fillers: &str) -> S
 }
 
 /// Splits a transcript into sentence segments while preserving trailing terminators (`。？！\n`).
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 fn split_voice_sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0usize;
@@ -1774,7 +1774,10 @@ fn split_voice_sentences(text: &str) -> Vec<&str> {
 /// Generates single-edit deletion proposals for ambiguous spoken fillers (`那个`, `这个`, `就是`,
 /// `其实`, `然后`, `的话`) outside quotes so `BI-12L` can verify whether deleting them strictly
 /// lowers sentence perplexity.
-#[cfg(any(test, feature = "neural-mlx"))]
+#[cfg(any(
+    test,
+    all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))
+))]
 pub(crate) fn generate_filler_deletion_proposals(sentence: &str) -> Vec<String> {
     const AMBIGUOUS_FILLERS: &[&str] = &["那个", "这个", "就是", "其实", "然后", "的话"];
     const FALSE_START_FIRST: &[&str] = &[
@@ -1871,7 +1874,7 @@ pub(crate) fn generate_filler_deletion_proposals(sentence: &str) -> Vec<String> 
 /// Generates phonetic homophone/near-homophone replacement proposals for OOV 2..=4 CJK spans
 /// using the loaded `Lexicon` (`core.imedict` + installed `.imepack` dictionaries), e.g.,
 /// `受精体 (shou jing ti)` -> `瘦金体 (shou jin ti)` or `一体字` -> `异体字`.
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 fn build_personal_fuzzy_map(
     lexicon: &Lexicon,
     user_store: &UserStore,
@@ -1904,7 +1907,7 @@ fn build_personal_fuzzy_map(
 }
 
 #[allow(clippy::too_many_lines)]
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 fn generate_lexicon_homophone_proposals(
     lexicon: &Lexicon,
     user_store: &UserStore,
@@ -2052,7 +2055,7 @@ fn generate_lexicon_homophone_proposals(
         .collect()
 }
 
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 fn fold_mandarin_fuzzy_syllable(raw: &str) -> String {
     let mut s = raw.trim().to_ascii_lowercase();
     if let Some(rest) = s.strip_prefix("zh") {
@@ -2075,7 +2078,7 @@ fn fold_mandarin_fuzzy_syllable(raw: &str) -> String {
 /// Applies batched `BI-12L` contextual log-prob passes (`< 5 ms`) to rescue OOV acoustic homophones
 /// (`受精体 -> 瘦金体`, `一体字 -> 异体字`) using BOTH lifetime `user_store` personal memory and
 /// loaded `.imepack` dictionaries.
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 fn rescue_lexicon_homophones_with_lm(
     worker: &AsyncRerankHandle,
     lexicon: &Lexicon,
@@ -2132,7 +2135,7 @@ fn rescue_lexicon_homophones_with_lm(
     current
 }
 
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 fn prune_sentence_fillers_with_lm(
     worker: &AsyncRerankHandle,
     left_context: &str,

@@ -1,4 +1,5 @@
 //! End-to-end and protocol tests for `chime-voice`.
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 #![allow(
     clippy::expect_used,

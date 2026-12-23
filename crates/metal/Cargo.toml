@@ -6,7 +6,7 @@ edition.workspace = true
 license-file.workspace = true
 description = "Zero-MLX native Apple Metal 3.1 AOT inference runtime for Chime Qwen3 BI-12L (clade:RFC-66)"
 
-[dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 dispatch2 = { workspace = true }
 half = { workspace = true }
 memmap2 = { workspace = true }
@@ -18,7 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
 tempfile = { workspace = true }
 
 # Isolated unsafe FFI boundary over objc2-metal (clade:RFC-66). Higher-level crates keep

@@ -1,6 +1,7 @@
 //! Apples-to-apples Gate-5 benchmark comparing the legacy 750-line hardcoded `intent.rs` router
 //! against the 1-token `Qwen3-1.7B` Selection Intent Gate (`COMMAND` vs `INSERT`) on
 //! `benchmarks/selection_intent_eval_60.jsonl`.
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 #![allow(clippy::expect_used, clippy::cast_precision_loss)]
 

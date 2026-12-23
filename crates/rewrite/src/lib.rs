@@ -12,6 +12,7 @@
 //! - [`run_worker_main`]: isolated `Chime --rewrite-worker` NDJSON subprocess with immediate atomic
 //!   cancellation and 60-second idle auto-exit.
 
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 #![forbid(unsafe_code)]
 
 pub mod entity_guard;

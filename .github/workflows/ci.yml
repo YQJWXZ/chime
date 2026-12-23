@@ -42,3 +42,23 @@ jobs:
 
       - name: Swift 6 tests
         run: make swift-test
+
+  linux-portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace on Linux
+        run: cargo check --workspace
+
+      - name: Portable unit tests
+        run: cargo test --workspace --lib
+
+      - name: Stage-1 CLI decode smoke test
+        run: cargo run -q -p chime-cli -- decode "nihao"

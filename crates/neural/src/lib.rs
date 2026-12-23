@@ -2,6 +2,7 @@
 //! (`chime-metal`) with persistent Prefix KV-Cache and actor-isolated background worker for sub-5ms
 //! rescoring.
 
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 #![forbid(unsafe_code)]
 
 pub mod beam_decoder;

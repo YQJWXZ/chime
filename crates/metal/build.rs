@@ -5,6 +5,12 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    // Apple Metal 3.1 is available only on macOS/iOS targets. On other platforms this crate
+    // compiles as an empty stub and must not invoke `xcrun` or any Apple SDK tool.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os != "macos" && target_os != "ios" {
+        return;
+    }
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let shader = manifest_dir.join("shaders/chime_metal31.metal");

@@ -9,7 +9,7 @@ description = "100% offline MLX Metal Qwen3-ASR voice dictation engine and isola
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 chime-lexicon = { workspace = true }
 chime-metal = { workspace = true }
 chime-phonetics = { workspace = true }
@@ -20,5 +20,5 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
 tempfile = { workspace = true }

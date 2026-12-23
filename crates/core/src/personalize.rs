@@ -10,14 +10,14 @@ use std::{
 use chime_lexicon::{
     CompiledDictBuilder, Lexicon, TypingSample, annotate_chinese_word, parse_tsv_dict,
 };
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 pub use chime_neural::LoraRouting;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Dynamic context and host-application routing policy for a mounted `LoRA` adapter
 /// (wire-compatible mirror of `chime_neural::LoraRouting` when built without `neural-mlx`).
-#[cfg(not(feature = "neural-mlx"))]
+#[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LoraRouting {

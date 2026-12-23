@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "macos")]
 mod bench_extra;
+#[cfg(target_os = "macos")]
 mod replay_gate;
 
 use std::{
@@ -15,16 +17,21 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(target_os = "macos")]
+use chime_core::{ChimeEngine, KeyEvent};
 use chime_core::{
-    ChimeEngine, KeyEvent, PackBuildOptions, build_colab_training_jsonl, build_imepack_v2,
-    discover_installed_packs, install_imepack_dir,
+    PackBuildOptions, build_colab_training_jsonl, build_imepack_v2, discover_installed_packs,
+    install_imepack_dir,
 };
-use chime_decoder::{Candidate, DecodeContext, LatticeDecoder, NeuralReranker};
+#[cfg(target_os = "macos")]
+use chime_decoder::Candidate;
+use chime_decoder::{DecodeContext, LatticeDecoder};
 use chime_lexicon::{
     CompiledDict, CompiledDictBuilder, Lexicon, build_comprehensive_lexicon, parse_bdict_bytes,
     parse_rime_dict_yaml, parse_scel_bytes, parse_tsv_dict,
 };
-use chime_neural::{AsyncRerankHandle, LoraMountSpec, LoraRouting, TinyModelBuilder};
+#[cfg(target_os = "macos")]
+use chime_neural::{AsyncRerankHandle, LoraMountSpec, TinyModelBuilder};
 use chime_phonetics::ShuangpinScheme;
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -65,7 +72,7 @@ enum RoutingArg {
     Classical,
 }
 
-impl From<RoutingArg> for LoraRouting {
+impl From<RoutingArg> for chime_core::personalize::LoraRouting {
     fn from(val: RoutingArg) -> Self {
         match val {
             RoutingArg::Always => Self::Always,
@@ -454,12 +461,14 @@ enum Commands {
     },
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct SyncNeuralAdapter {
     inner: AsyncRerankHandle,
 }
 
-impl NeuralReranker for SyncNeuralAdapter {
+#[cfg(target_os = "macos")]
+impl chime_decoder::NeuralReranker for SyncNeuralAdapter {
     fn score_batch(
         &self,
         left_context: &str,
@@ -520,6 +529,8 @@ fn main() -> Result<()> {
             native_metal: _native_metal,
             beam_width,
         } => {
+            #[cfg(not(target_os = "macos"))]
+            let _ = (&tier2, tier2_margin, tier2_alpha, beam_width, &neural);
             let mut lex = if dict.is_some() {
                 Lexicon::with_core_grammar()
             } else {
@@ -528,63 +539,76 @@ fn main() -> Result<()> {
             if let Some(d_path) = dict {
                 lex.mount_compiled_mmap(&d_path)?;
             }
+            #[cfg(target_os = "macos")]
             let lora_specs = mount_cli_packs(&pack, &mut lex)?;
+            #[cfg(not(target_os = "macos"))]
+            mount_cli_packs(&pack, &mut lex)?;
             if route_a {
-                let np = neural
-                    .as_deref()
-                    .context("--route-a requires --neural <model_dir>")?;
-                let mut slm =
-                    chime_neural::SafetensorsReranker::load_dir_with_loras(np, &lora_specs)?;
-                if let Some(t2_dir) = tier2.as_deref() {
-                    slm.attach_tier2(
-                        t2_dir,
-                        chime_neural::Tier2Config {
-                            margin_threshold: tier2_margin,
-                            alpha: tier2_alpha,
-                            ..chime_neural::Tier2Config::default()
-                        },
-                    )?;
-                }
-                let sch: ShuangpinScheme = scheme.into();
-                let is_single_syl_ctx = !context.trim().is_empty()
-                    && sch == ShuangpinScheme::Full
-                    && !input.contains('\'')
-                    && chime_phonetics::is_valid_syllable(&input.to_ascii_lowercase());
-                let mode = if is_single_syl_ctx {
-                    chime_neural::ScoringMode::OpenContextual
-                } else {
-                    chime_neural::ScoringMode::ClosedSentence
-                };
-                let t0 = Instant::now();
-                let cands = slm.decode_constrained(
-                    &context,
-                    &app,
-                    &input,
-                    sch,
-                    chime_phonetics::FuzzyConfig::default(),
-                    true,
-                    mode,
-                    beam_width,
-                );
-                let elapsed_us = t0.elapsed().as_micros();
-                writeln!(
-                    stdout,
-                    "Input: {input}  [Route-A beam={beam_width}] (decoded in {elapsed_us} us)"
-                )?;
-                for (idx, cand) in cands.iter().take(9).enumerate() {
+                #[cfg(target_os = "macos")]
+                {
+                    let np = neural
+                        .as_deref()
+                        .context("--route-a requires --neural <model_dir>")?;
+                    let mut slm =
+                        chime_neural::SafetensorsReranker::load_dir_with_loras(np, &lora_specs)?;
+                    if let Some(t2_dir) = tier2.as_deref() {
+                        slm.attach_tier2(
+                            t2_dir,
+                            chime_neural::Tier2Config {
+                                margin_threshold: tier2_margin,
+                                alpha: tier2_alpha,
+                                ..chime_neural::Tier2Config::default()
+                            },
+                        )?;
+                    }
+                    let sch: ShuangpinScheme = scheme.into();
+                    let is_single_syl_ctx = !context.trim().is_empty()
+                        && sch == ShuangpinScheme::Full
+                        && !input.contains('\'')
+                        && chime_phonetics::is_valid_syllable(&input.to_ascii_lowercase());
+                    let mode = if is_single_syl_ctx {
+                        chime_neural::ScoringMode::OpenContextual
+                    } else {
+                        chime_neural::ScoringMode::ClosedSentence
+                    };
+                    let t0 = Instant::now();
+                    let cands = slm.decode_constrained(
+                        &context,
+                        &app,
+                        &input,
+                        sch,
+                        chime_phonetics::FuzzyConfig::default(),
+                        true,
+                        mode,
+                        beam_width,
+                    );
+                    let elapsed_us = t0.elapsed().as_micros();
                     writeln!(
                         stdout,
-                        "  {}. {}  [score={:.2}, lm={:.2}, chan={:.2}, exact={}]",
-                        idx + 1,
-                        cand.text,
-                        cand.score,
-                        cand.lm_log_prob,
-                        cand.channel_cost,
-                        cand.is_exact,
+                        "Input: {input}  [Route-A beam={beam_width}] (decoded in {elapsed_us} us)"
                     )?;
+                    for (idx, cand) in cands.iter().take(9).enumerate() {
+                        writeln!(
+                            stdout,
+                            "  {}. {}  [score={:.2}, lm={:.2}, chan={:.2}, exact={}]",
+                            idx + 1,
+                            cand.text,
+                            cand.score,
+                            cand.lm_log_prob,
+                            cand.channel_cost,
+                            cand.is_exact,
+                        )?;
+                    }
                 }
-            } else {
+                #[cfg(not(target_os = "macos"))]
+                anyhow::bail!("`--route-a` requires the Apple Metal backend (macOS only)");
+                #[cfg(target_os = "macos")]
+                return Ok(());
+            }
+            {
+                #[allow(unused_mut)]
                 let mut decoder = LatticeDecoder::new();
+                #[cfg(target_os = "macos")]
                 if let Some(np) = neural
                     && np.join("model.safetensors").exists()
                 {
@@ -834,6 +858,7 @@ fn main() -> Result<()> {
                 )?;
             }
         }
+        #[cfg(target_os = "macos")]
         Commands::ModelInitDemo { out_dir } => {
             TinyModelBuilder::write_demo_bundle(
                 &out_dir,
@@ -845,6 +870,7 @@ fn main() -> Result<()> {
                 out_dir.display()
             )?;
         }
+        #[cfg(target_os = "macos")]
         Commands::Eval { dict, pack, neural } => {
             run_golden_eval(&mut stdout, dict.as_deref(), &pack, neural.as_deref())?;
         }
@@ -1085,6 +1111,7 @@ fn main() -> Result<()> {
             chime_core::evolution::remove_personal_daily_pack(Some(&app_support));
             writeln!(stdout, "Reset all RFC-121 personalization state.")?;
         }
+        #[cfg(target_os = "macos")]
         Commands::ReplayGate {
             suite,
             en_dict,
@@ -1116,6 +1143,7 @@ fn main() -> Result<()> {
                 min_pass_rate_pct,
             })?;
         }
+        #[cfg(target_os = "macos")]
         Commands::Bench {
             tsv,
             dict,
@@ -1284,6 +1312,22 @@ fn main() -> Result<()> {
                 )?;
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        Commands::ModelInitDemo { .. } => {
+            anyhow::bail!("`model-init-demo` requires the Apple Metal backend (macOS only)")
+        }
+        #[cfg(not(target_os = "macos"))]
+        Commands::Eval { .. } => {
+            anyhow::bail!("`eval` requires the Apple Metal backend (macOS only)")
+        }
+        #[cfg(not(target_os = "macos"))]
+        Commands::ReplayGate { .. } => {
+            anyhow::bail!("`replay-gate` requires the Apple Metal backend (macOS only)")
+        }
+        #[cfg(not(target_os = "macos"))]
+        Commands::Bench { .. } => {
+            anyhow::bail!("`bench` requires the Apple Metal backend (macOS only)")
+        }
     }
     Ok(())
 }
@@ -1317,6 +1361,7 @@ fn default_app_support_dir() -> PathBuf {
     )
 }
 
+#[cfg(target_os = "macos")]
 fn mount_cli_packs(pack_dirs: &[PathBuf], lex: &mut Lexicon) -> Result<Vec<LoraMountSpec>> {
     let mut specs = Vec::new();
     for p in pack_dirs {
@@ -1346,6 +1391,23 @@ fn mount_cli_packs(pack_dirs: &[PathBuf], lex: &mut Lexicon) -> Result<Vec<LoraM
     Ok(specs)
 }
 
+/// Mounts only the `.imedict` dictionary part of each `.imepack` on non-macOS targets (`LoRA`
+/// adapters require the Apple Metal backend).
+#[cfg(not(target_os = "macos"))]
+fn mount_cli_packs(pack_dirs: &[PathBuf], lex: &mut Lexicon) -> Result<()> {
+    for p in pack_dirs {
+        for d_name in ["pack.imedict", "personal.imedict"] {
+            let dp = p.join(d_name);
+            if dp.exists() {
+                lex.mount_compiled_mmap(&dp)?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 #[allow(clippy::too_many_lines)]
 fn run_golden_eval(
     out: &mut impl Write,
@@ -2122,6 +2184,7 @@ fn run_golden_eval(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct CatStats {
     total: usize,
@@ -2132,6 +2195,7 @@ struct CatStats {
     latencies_us: Vec<u64>,
 }
 
+#[cfg(target_os = "macos")]
 struct StdioExternalReranker {
     io: std::sync::Mutex<(
         std::io::BufWriter<std::process::ChildStdin>,
@@ -2140,12 +2204,14 @@ struct StdioExternalReranker {
     )>,
 }
 
+#[cfg(target_os = "macos")]
 impl std::fmt::Debug for StdioExternalReranker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("StdioExternalReranker")
     }
 }
 
+#[cfg(target_os = "macos")]
 impl StdioExternalReranker {
     fn spawn(cmd_line: &str) -> Result<Self> {
         let mut child = std::process::Command::new("/bin/sh")
@@ -2226,6 +2292,7 @@ impl StdioExternalReranker {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl chime_decoder::NeuralReranker for StdioExternalReranker {
     fn score_batch(
         &self,
@@ -2252,6 +2319,7 @@ impl chime_decoder::NeuralReranker for StdioExternalReranker {
     clippy::cast_precision_loss,
     clippy::fn_params_excessive_bools
 )]
+#[cfg(target_os = "macos")]
 fn run_large_bench(
     out: &mut impl Write,
     tsv_path: &Path,

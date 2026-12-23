@@ -9,12 +9,12 @@ description = "100% offline MLX Metal Qwen3 Instruct selected-text voice rewrite
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 chime-metal = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
 safetensors = { workspace = true }
 tempfile = { workspace = true }

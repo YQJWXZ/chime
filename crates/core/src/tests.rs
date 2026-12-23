@@ -572,7 +572,7 @@ fn test_should_auto_correct_inline_english_preserve_case_exempt_terminals_and_un
     assert!(!r_term.handled);
 }
 
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 #[test]
 fn test_should_decode_with_route_a_constrained_neural_beam_in_engine() {
     if !chime_neural::is_metal_available() {
@@ -1303,7 +1303,7 @@ fn candidate_tones_demote_and_edit_preedit_raw_work_cleanly() {
     assert!(!demoted.candidates.is_empty());
 }
 
-#[cfg(feature = "neural-mlx")]
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 #[test]
 fn issue100_63_31_route_a_merge_protects_personal_names_and_user_dict_jianpin() {
     use chime_decoder::{Candidate, MatchKind};

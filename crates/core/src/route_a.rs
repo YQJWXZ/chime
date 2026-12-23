@@ -13,7 +13,7 @@ use chime_phonetics::{ShuangpinScheme, shuangpin::shuangpin_initial_mask};
 use crate::{ChimeEngine, RouteADispatch, TimingBudgetConfig, has_incomplete_syllable_tail};
 
 impl ChimeEngine {
-    #[cfg(feature = "neural-mlx")]
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(crate) fn dispatch_route_a(
         &self,
@@ -207,7 +207,7 @@ impl ChimeEngine {
         ))
     }
 
-    #[cfg(feature = "neural-mlx")]
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn is_single_syllable_query(&self, lower_raw: &str) -> bool {
         if lower_raw.contains('\'') {
@@ -226,7 +226,7 @@ impl ChimeEngine {
         }
     }
 
-    #[cfg(feature = "neural-mlx")]
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     #[allow(clippy::too_many_lines)]
     pub(crate) fn merge_route_a_candidates(
         &self,
@@ -541,7 +541,7 @@ impl ChimeEngine {
         merged_full
     }
 
-    #[cfg(feature = "neural-mlx")]
+    #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(crate) fn rerank_candidates_with_budget(
         worker: &AsyncRerankHandle,
