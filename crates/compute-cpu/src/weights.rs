@@ -144,7 +144,8 @@ impl LinearWeights {
             load_tensor_f32(st, &scales_name).map_err(|e| ComputeError::Weights(e.to_string()))?;
         if scale_shape.as_slice() != [rows, n_groups] {
             return Err(ComputeError::Weights(format!(
-                "`{scales_name}` shape {scale_shape:?} does not match expected [{rows}, {n_groups}]"
+                "`{scales_name}` shape {scale_shape:?} does not match expected [{rows}, \
+                 {n_groups}]"
             )));
         }
         let biases_name = format!("{prefix}.biases");
@@ -302,7 +303,8 @@ mod tests {
 
     #[test]
     fn quant_matvec_matches_dequantized_row() {
-        // One 8-element 8-bit row, group_size 4: group0 scale 0.5 bias 0.0, group1 scale 0.25 bias 1.0.
+        // One 8-element 8-bit row, group_size 4: group0 scale 0.5 bias 0.0, group1 scale 0.25 bias
+        // 1.0.
         let mut words = [0u32; 2];
         for c in 0u32..4 {
             words[0] |= (c + 1) << (c * 8);

@@ -12,11 +12,15 @@ workspace = true
 [features]
 default = ["neural-mlx"]
 neural-mlx = ["dep:chime-neural"]
+neural-cpu = ["dep:chime-compute", "dep:chime-compute-cpu", "dep:chime-tensor"]
 
 [dependencies]
+chime-compute = { workspace = true, optional = true }
+chime-compute-cpu = { workspace = true, optional = true }
 chime-decoder = { workspace = true }
 chime-lexicon = { workspace = true }
 chime-phonetics = { workspace = true }
+chime-tensor = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

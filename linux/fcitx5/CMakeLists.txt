@@ -15,12 +15,18 @@ set(CHIME_FFI_TARGET_DIR "${CHIME_ROOT}/target" CACHE PATH
     "Cargo target directory used for the chime-ffi static library")
 set(CHIME_FFI_STATIC_LIB "${CHIME_FFI_TARGET_DIR}/release/libchime_ffi.a" CACHE FILEPATH
     "Path to the chime-ffi static library (built without default Apple features)")
+option(CHIME_ENABLE_NEURAL_CPU
+    "Build the optional pure-Rust CPU neural reranker into the Linux frontend" ON)
+set(CHIME_FFI_CARGO_ARGS --release -p chime-ffi --no-default-features)
+if(CHIME_ENABLE_NEURAL_CPU)
+    list(APPEND CHIME_FFI_CARGO_ARGS --features neural-cpu)
+endif()
 
 add_custom_target(chime_ffi_cargo
     COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${CHIME_FFI_TARGET_DIR}
-            ${CARGO_EXECUTABLE} build --release -p chime-ffi --no-default-features
+            ${CARGO_EXECUTABLE} build ${CHIME_FFI_CARGO_ARGS}
     WORKING_DIRECTORY "${CHIME_ROOT}"
-    COMMENT "Building chime-ffi static library (portable, no Apple MLX features)"
+    COMMENT "Building chime-ffi static library (portable Rust, optional CPU reranker, no Apple Metal)"
     BYPRODUCTS "${CHIME_FFI_STATIC_LIB}"
     VERBATIM)
 

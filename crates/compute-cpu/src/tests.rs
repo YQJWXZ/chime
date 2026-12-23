@@ -6,8 +6,9 @@
     clippy::cast_possible_truncation
 )]
 
-use crate::{ComputeError, CpuRerankModel};
 use chime_tensor::TinyModelBuilder;
+
+use crate::{ComputeError, CpuRerankModel};
 
 fn demo_model() -> (tempfile::TempDir, CpuRerankModel) {
     let dir = tempfile::tempdir().expect("tempdir");

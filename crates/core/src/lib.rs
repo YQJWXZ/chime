@@ -5,6 +5,11 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+#[cfg(all(
+    feature = "neural-cpu",
+    not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+))]
+mod cpu_rerank;
 pub mod datetime;
 pub mod emoji;
 pub mod evolution;
@@ -484,6 +489,11 @@ pub struct ChimeEngine {
     async_reranker: Option<AsyncRerankHandle>,
     #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
     async_wake_cb: AsyncWakeSlot,
+    #[cfg(all(
+        feature = "neural-cpu",
+        not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+    ))]
+    cpu_reranker: Option<cpu_rerank::CpuRerankAdapter>,
     installed_packs_count: usize,
     installed_packs_meta: Vec<InstalledPackSummary>,
     inline_english_mode: bool,
@@ -538,6 +548,11 @@ impl ChimeEngine {
             async_reranker: None,
             #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
             async_wake_cb: AsyncWakeSlot::default(),
+            #[cfg(all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
+            cpu_reranker: None,
             installed_packs_count: 0,
             installed_packs_meta: Vec::new(),
             inline_english_mode: false,
@@ -674,6 +689,11 @@ impl ChimeEngine {
             async_reranker: None,
             #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
             async_wake_cb: AsyncWakeSlot::default(),
+            #[cfg(all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
+            cpu_reranker: None,
             installed_packs_count: 0,
             installed_packs_meta: Vec::new(),
             inline_english_mode: false,
@@ -847,7 +867,36 @@ impl ChimeEngine {
                     self.sync_tier2_worker();
                 }
             }
-            #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
+            #[cfg(all(
+                feature = "neural-cpu",
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
+            {
+                // Drop any previous CPU model before loading its replacement to avoid holding two
+                // copies in RAM during hot reload.
+                self.decoder.set_reranker(None);
+                self.cpu_reranker = None;
+                if self.config.cpu_rerank_enabled {
+                    let user_neural_dir = dir.join("neural");
+                    let bundle_neural_dir =
+                        self.bundle_resources_dir.as_ref().map(|r| r.join("neural"));
+                    let chosen_neural = if user_neural_dir.join("model.safetensors").is_file() {
+                        Some(user_neural_dir)
+                    } else {
+                        bundle_neural_dir.filter(|b| b.join("model.safetensors").is_file())
+                    };
+                    if let Some(n_dir) = chosen_neural
+                        && let Ok(adapter) = cpu_rerank::CpuRerankAdapter::load(&n_dir)
+                    {
+                        self.decoder.set_reranker(Some(Box::new(adapter.clone())));
+                        self.cpu_reranker = Some(adapter);
+                    }
+                }
+            }
+            #[cfg(all(
+                not(feature = "neural-cpu"),
+                not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+            ))]
             {
                 self.decoder.set_reranker(None);
             }
@@ -942,7 +991,15 @@ impl ChimeEngine {
                 .as_ref()
                 .map_or(0, AsyncRerankHandle::lora_count),
         );
-        #[cfg(not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios"))))]
+        #[cfg(all(
+            feature = "neural-cpu",
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        ))]
+        let (neural_loaded, tier2_loaded, active_loras) = (self.cpu_reranker.is_some(), false, 0);
+        #[cfg(all(
+            not(feature = "neural-cpu"),
+            not(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))
+        ))]
         let (neural_loaded, tier2_loaded, active_loras) = (false, false, 0);
 
         EngineStatus {

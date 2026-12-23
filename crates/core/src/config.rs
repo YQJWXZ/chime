@@ -301,6 +301,10 @@ pub struct ChimeConfig {
     /// Enable asynchronous `EAGLE-1L` neural multi-character ghost-Tab continuation (`⇥ Tab`).
     #[serde(default = "default_true")]
     pub neural_ghost_tab: bool,
+    /// Enable the optional pure-Rust CPU neural reranker on non-Apple platforms when a compatible
+    /// model bundle is present in `neural/` and the crate was built with the `neural-cpu` feature.
+    #[serde(default = "default_true")]
+    pub cpu_rerank_enabled: bool,
     /// Enable asynchronous `SmartPunctHead` post-commit punctuation hints (`？/！/。/，`).
     #[serde(default = "default_true")]
     pub smart_punct_ghost: bool,
@@ -388,6 +392,7 @@ impl Default for ChimeConfig {
             tier2_margin_threshold: 2.2,
             tier2_alpha: 0.45,
             neural_ghost_tab: true,
+            cpu_rerank_enabled: true,
             smart_punct_ghost: true,
             normalize_variants: true,
             voice: VoiceConfig::default(),
@@ -488,6 +493,7 @@ mod tests {
         assert!((defaults.tier2_margin_threshold - 2.2).abs() < 1e-6);
         assert!((defaults.tier2_alpha - 0.45).abs() < 1e-6);
         assert!(defaults.neural_ghost_tab);
+        assert!(defaults.cpu_rerank_enabled);
         assert!(defaults.smart_punct_ghost);
 
         let clamped = ChimeConfig::from_toml_str(

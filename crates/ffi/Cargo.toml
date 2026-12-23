@@ -15,6 +15,7 @@ workspace = true
 [features]
 default = ["neural-mlx", "voice-mlx", "rewrite-mlx"]
 neural-mlx = ["chime-core/neural-mlx"]
+neural-cpu = ["chime-core/neural-cpu"]
 voice-mlx = ["dep:chime-voice"]
 rewrite-mlx = ["dep:chime-rewrite"]
 

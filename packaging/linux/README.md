@@ -1,8 +1,9 @@
 # Linux packaging and desktop integration
 
 Chime's Linux frontend is a Fcitx5 addon (`libchime-fcitx5.so`) backed by `chime-ffi` built
-with `--no-default-features` (portable Rust, no Apple MLX/Metal code). The lexical dictionary
-`core.imedict` is platform-independent and is taken from the official release zip.
+with `--no-default-features --features neural-cpu` (portable Rust + optional pure-Rust CPU
+reranker, no Apple MLX/Metal code). The lexical dictionary `core.imedict` is platform-independent
+and is taken from the official release zip.
 
 ## What ships
 
@@ -98,7 +99,7 @@ When Shift tap works, the Chime status reads `拼 (英)` (not `en` from `keyboar
 
 ## Current limitations (tracked in `docs/adr/0001-linux-port-and-compute-backend.md`)
 
-- Linux build uses `chime-ffi --no-default-features`: no neural reranker, voice input, or AI
-  rewrite. The async reranker callback path exists but its backend is a no-op; a CPU/non-Metal
-  inference backend is future work.
+- Linux build uses `chime-ffi --no-default-features --features neural-cpu`: optional pure-Rust
+  CPU neural reranking when a compatible bundle is placed in `~/.local/share/chime/neural/`
+  (Stage-1 fallback otherwise); voice input and AI rewrite are not available.
 - Only the Fcitx5 host is implemented (no IBus engine yet).

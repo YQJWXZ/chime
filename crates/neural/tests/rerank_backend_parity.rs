@@ -50,12 +50,14 @@ fn metal_and_cpu_rerank_backends_agree_on_tiny_bundle() {
         for (idx, (metal_score, cpu_score)) in metal_scores.iter().zip(&cpu_scores).enumerate() {
             assert!(
                 (metal_score - cpu_score).abs() < 1e-1,
-                "closure_weight={closure_weight} candidate={idx}: metal={metal_score} cpu={cpu_score}"
+                "closure_weight={closure_weight} candidate={idx}: metal={metal_score} \
+                 cpu={cpu_score}"
             );
         }
         assert!(
             cpu_scores[0] > cpu_scores[1] && metal_scores[0] > metal_scores[1],
-            "associated candidate should outrank unrelated candidate; metal={metal_scores:?} cpu={cpu_scores:?}"
+            "associated candidate should outrank unrelated candidate; metal={metal_scores:?} \
+             cpu={cpu_scores:?}"
         );
     }
 }

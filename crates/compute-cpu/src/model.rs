@@ -358,8 +358,8 @@ impl CpuRerankModel {
     /// Returns the next-token log probability of `next_token` given `context_ids`.
     ///
     /// For SNLM models (`snlm_log_z` set), this is the gather-only `h @ E[token] - log_z` score
-    /// matching Metal's native path; otherwise it is a full log-softmax over the tied `embed_tokens`
-    /// or untied `lm_head` projection.
+    /// matching Metal's native path; otherwise it is a full log-softmax over the tied
+    /// `embed_tokens` or untied `lm_head` projection.
     ///
     /// # Errors
     ///
@@ -383,8 +383,8 @@ impl CpuRerankModel {
     ///
     /// For each non-empty candidate `C` with prefix length `p`:
     /// - `score = log p(C[0] | prefix) + sum_{s=1..|C|} log p(C[s] | prefix + C[..=s])`
-    /// - when `closure_weight > 0` and `closure_ids` is non-empty, adds
-    ///   `closure_weight * clamp(logsumexp(log p(cl | prefix + C)), -9.5, 0.0)`.
+    /// - when `closure_weight > 0` and `closure_ids` is non-empty, adds `closure_weight *
+    ///   clamp(logsumexp(log p(cl | prefix + C)), -9.5, 0.0)`.
     ///
     /// Empty candidates score `0.0` (matching the Metal backend's zero-length guard). Results are
     /// returned in the same order as `candidate_ids`.

@@ -12,5 +12,6 @@ mod model;
 mod tests;
 mod weights;
 
-pub use crate::model::CpuRerankModel;
 pub use chime_compute::ComputeError;
+
+pub use crate::model::CpuRerankModel;

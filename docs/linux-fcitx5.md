@@ -3,9 +3,10 @@
 This guide covers the experimental Linux host for Chime: a native **Fcitx5** input-method addon
 (`linux/fcitx5/`) that talks to the portable Rust engine through the `chime-ffi` C ABI.
 
-The Linux milestone ships **keyboard Pinyin only** (Stage-1 lattice/lexicon decoding + local user
-history). Apple Silicon features such as MLX neural reranking, voice dictation, and rewrite are not
-available on Linux yet. See [Known limitations](#known-limitations).
+The Linux milestone ships **keyboard Pinyin** (Stage-1 lattice/lexicon decoding + local user
+history) and an optional pure-Rust **CPU neural reranker** when a compatible text-model bundle is
+installed. Voice dictation and AI rewrite are not available on Linux yet. See
+[Known limitations](#known-limitations).
 
 ## What is included
 
@@ -21,7 +22,7 @@ The addon loads the engine with `chime_engine_new_default`, so on Linux Chime st
 standard XDG locations:
 
 - Config: `${XDG_CONFIG_HOME:-~/.config}/chime/config.toml`
-- Data: `${XDG_DATA_HOME:-~/.local/share}/chime/` (`user_store.db`, optional `dicts/`, `packs/`)
+- Data: `${XDG_DATA_HOME:-~/.local/share}/chime/` (`user_store.db`, optional `dicts/`, `packs/`, `neural/`)
 - Cache: `${XDG_CACHE_HOME:-~/.cache}/chime/`
 - Runtime: `${XDG_RUNTIME_DIR:-/run/user/$UID}/chime/`
 
@@ -34,8 +35,10 @@ Requirements:
 - CMake >= 3.20, a C++20 compiler, `pkg-config`
 - Fcitx5 5.1.7+ development headers/libraries (for example Ubuntu 24.04 or newer) (`Fcitx5Core`, `Fcitx5Config`, `Fcitx5Utils`)
 
-The build links the `chime-ffi` **static** library built with `--no-default-features` (the Apple
-MLX/voice/rewrite code is compiled out on Linux).
+The build links the `chime-ffi` **static** library built with
+`--no-default-features --features neural-cpu` (Apple MLX/voice/rewrite code is compiled out on
+Linux; `neural-cpu` enables the portable pure-Rust CPU reranker). Pass
+`-DCHIME_ENABLE_NEURAL_CPU=OFF` to CMake to build a smaller Stage-1-only addon.
 
 ### Arch Linux
 
@@ -233,9 +236,15 @@ file, and `packaging/linux/README.md` documents the same setup.
 
 ## Known limitations
 
-- **No neural rerank / voice / rewrite**: the Linux build uses `chime-ffi --no-default-features`.
-  The async rerank wake callback is wired to `chime_poll_async_rerank`, which is a safe no-op
-  (`null`) when the Apple backend is absent. Voice dictation and rewrite are not exposed.
+- **Optional CPU neural rerank (experimental)**: the Linux build includes the pure-Rust
+  `neural-cpu` backend. It stays in Stage-1 mode until a compatible text reranker bundle
+  (`config.json`, `vocab.json`, `model.safetensors`) is placed in
+  `${XDG_DATA_HOME:-~/.local/share}/chime/neural/` (or `<resources>/neural/`), and scores
+  synchronously on the main thread. Set `cpu_rerank_enabled = false` in
+  `~/.config/chime/config.toml` to disable it explicitly. Missing or invalid bundles fall back to
+  Stage-1 automatically. Pinyin-conditioned (`pinyin_char_v1`) bundles are not supported by this
+  plain-text scoring path.
+- **No voice / rewrite**: voice dictation and AI rewrite are still macOS-only.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact
@@ -332,7 +341,7 @@ the headless Fcitx5 D-Bus end-to-end suite (`make fcitx5-e2e`). The addon suppor
 
 Remaining follow-up work:
 
+- Async CPU rerank worker / latency optimization for full-size models (ADR Phase 4 follow-up);
+  current CPU scoring is synchronous and meant for evaluation with compact or full bundles.
 - IBus frontend for stock Ubuntu/GNOME sessions (ADR Phase 3 second host).
-- Non-Metal CPU compute backend for neural reranking (ADR Phase 4); Linux currently uses
-  Stage-1 lattice/lexicon decoding only.
 - Voice dictation and rewrite ports (deferred, ADR Phase 5).
