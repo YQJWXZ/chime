@@ -10,10 +10,10 @@ description = "Portable pure-Rust CPU inference for Chime Qwen3/Qwen2.5 reranker
 workspace = true
 
 [dependencies]
+chime-compute = { workspace = true }
 chime-tensor = { workspace = true }
 safetensors = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

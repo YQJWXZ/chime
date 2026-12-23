@@ -1,6 +1,10 @@
 //! Integration tests for the portable CPU reranker forward pass and scoring semantics.
 
-#![allow(clippy::expect_used)]
+#![allow(
+    clippy::expect_used,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation
+)]
 
 use crate::{ComputeError, CpuRerankModel};
 use chime_tensor::TinyModelBuilder;
@@ -31,6 +35,33 @@ fn ranks_associated_candidate_above_unrelated_candidate() {
 }
 
 #[test]
+fn rerank_backend_trait_dispatches_to_cpu_model() {
+    use chime_compute::{RerankBackend, RerankBackendKind, RerankRequest};
+
+    let (_dir, model) = demo_model();
+    let vocab = model.vocab();
+    let prefix = vocab.encode("端侧", true);
+    let candidates = vec![vocab.encode("量化", false), vocab.encode("亮化", false)];
+    let expected = model
+        .score_candidates(&prefix, &candidates)
+        .expect("inherent score");
+    let mut backend = model;
+    assert_eq!(backend.kind(), RerankBackendKind::Cpu);
+    let request = RerankRequest {
+        prefix_ids: &prefix,
+        candidate_ids: &candidates,
+        closure_ids: &[],
+        closure_weight: 0.0,
+    };
+    let actual =
+        RerankBackend::score_candidates_with_closure(&mut backend, &request).expect("trait score");
+    assert_eq!(actual, expected);
+    let default_scores = RerankBackend::score_candidates(&mut backend, &prefix, &candidates)
+        .expect("default trait score");
+    assert_eq!(default_scores, expected);
+}
+
+#[test]
 fn no_closure_score_equals_manual_next_token_logprob_sum() {
     let (_dir, model) = demo_model();
     let vocab = model.vocab();
@@ -57,14 +88,12 @@ fn no_closure_score_equals_manual_next_token_logprob_sum() {
 
 #[test]
 fn closure_weight_adds_clamped_logsumexp_over_closure_tokens() {
-    let (_dir, model) = demo_model();
-    let vocab = model.vocab();
-    let prefix = vocab.encode("端侧", true);
-    let candidate = vocab.encode("量化", false);
-    let closure_ids = vec![
-        vocab.token_id("量化").expect("token"),
-        vocab.token_id("亮化").expect("token"),
-    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_dense_bundle(dir.path(), false);
+    let model = CpuRerankModel::load_dir(dir.path()).expect("load dense model");
+    let prefix = vec![0u32, 2];
+    let candidate = vec![2u32];
+    let closure_ids = vec![2u32, 3u32];
     let no_closure = model
         .score_candidates(&prefix, std::slice::from_ref(&candidate))
         .expect("score");
@@ -93,6 +122,12 @@ fn closure_weight_adds_clamped_logsumexp_over_closure_tokens() {
         "with_closure={} expected={expected} (base={} lse={lse})",
         with_closure[0],
         no_closure[0]
+    );
+    assert!(
+        (with_closure[0] - no_closure[0]).abs() > 0.1,
+        "closure should be active on the dense fixture: base={} with={}",
+        no_closure[0],
+        with_closure[0]
     );
 
     let empty_closure = model
@@ -130,6 +165,66 @@ fn preserves_candidate_order_and_rejects_invalid_inputs() {
         &[vec![u32::try_from(vocab.len()).expect("fits") + 100]],
     );
     assert!(matches!(bad_token, Err(ComputeError::InvalidInput(_))));
+}
+
+#[test]
+fn cpu_reference_golden_scores_match_fixture() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    TinyModelBuilder::write_demo_bundle(
+        dir.path(),
+        &[("端侧", "量化"), ("今天", "使用"), ("使用", "模型")],
+    )
+    .expect("demo bundle");
+    let model = CpuRerankModel::load_dir(dir.path()).expect("load model");
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../testdata/tiny_demo_golden.json"))
+            .expect("valid fixture JSON");
+    let cases = fixture["cases"].as_array().expect("cases array");
+    assert_ne!(cases.len(), 0);
+    for case in cases {
+        let prefix: Vec<u32> = case["prefix_ids"]
+            .as_array()
+            .expect("prefix")
+            .iter()
+            .map(|v| u32::try_from(v.as_u64().expect("u64")).expect("u32"))
+            .collect();
+        let candidates: Vec<Vec<u32>> = case["candidate_ids"]
+            .as_array()
+            .expect("candidates")
+            .iter()
+            .map(|cand| {
+                cand.as_array()
+                    .expect("candidate")
+                    .iter()
+                    .map(|v| u32::try_from(v.as_u64().expect("u64")).expect("u32"))
+                    .collect()
+            })
+            .collect();
+        let closure: Vec<u32> = case["closure_ids"]
+            .as_array()
+            .expect("closure")
+            .iter()
+            .map(|v| u32::try_from(v.as_u64().expect("u64")).expect("u32"))
+            .collect();
+        let weight = case["closure_weight"].as_f64().expect("weight") as f32;
+        let expected: Vec<f32> = case["scores"]
+            .as_array()
+            .expect("scores")
+            .iter()
+            .map(|v| v.as_f64().expect("score") as f32)
+            .collect();
+        let tolerance = case["tolerance"].as_f64().expect("tolerance") as f32;
+        let actual = model
+            .score_candidates_with_closure(&prefix, &candidates, &closure, weight)
+            .expect("score");
+        assert_eq!(actual.len(), expected.len());
+        for (idx, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                (a - e).abs() <= tolerance,
+                "case {case:?} candidate {idx}: actual={a} expected={e}"
+            );
+        }
+    }
 }
 
 #[test]

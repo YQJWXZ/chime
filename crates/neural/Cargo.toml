@@ -12,6 +12,7 @@ workspace = true
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 chime-metal = { workspace = true }
 chime-tensor = { workspace = true }
+chime-compute = { workspace = true }
 chime-phonetics = { workspace = true }
 half = { workspace = true }
 flume = { workspace = true }
@@ -23,4 +24,5 @@ smallvec = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
+chime-compute-cpu = { workspace = true }
 tempfile = { workspace = true }

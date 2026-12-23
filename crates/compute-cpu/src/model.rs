@@ -2,10 +2,11 @@
 
 use std::path::Path;
 
+use chime_compute::{ComputeError, RerankBackend, RerankBackendKind, RerankRequest};
 use chime_tensor::{CompactVocab, ModelConfig, load_tensor_f32};
 use safetensors::SafeTensors;
 
-use crate::{ComputeError, weights::LinearWeights};
+use crate::weights::LinearWeights;
 
 /// A loaded Qwen3/Qwen2.5 reranker model that runs inference entirely on the CPU.
 #[derive(Debug)]
@@ -507,6 +508,25 @@ impl CpuRerankModel {
         let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let sum: f32 = logits.iter().map(|&l| (l - max).exp()).sum();
         Ok(logits[idx] - (max + sum.ln()))
+    }
+}
+
+impl RerankBackend for CpuRerankModel {
+    fn kind(&self) -> RerankBackendKind {
+        RerankBackendKind::Cpu
+    }
+
+    fn score_candidates_with_closure(
+        &mut self,
+        request: &RerankRequest<'_>,
+    ) -> Result<Vec<f32>, ComputeError> {
+        Self::score_candidates_with_closure(
+            self,
+            request.prefix_ids,
+            request.candidate_ids,
+            request.closure_ids,
+            request.closure_weight,
+        )
     }
 }
 

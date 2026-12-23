@@ -15,6 +15,7 @@ pub mod worker;
 
 use std::{cell::RefCell, path::Path};
 
+use chime_compute::{ComputeError, RerankBackend, RerankBackendKind, RerankRequest};
 use chime_metal::{MetalBi12lModel, MetalEagleHead, MetalLoraRouterHead, MetalSmartPunctHead};
 pub use chime_metal::{MicroLoraTrainConfig, MicroLoraTrainStats};
 use chime_phonetics::{FuzzyConfig, ShuangpinScheme};
@@ -1704,6 +1705,41 @@ impl SafetensorsReranker {
     #[must_use]
     pub const fn config(&self) -> &ModelConfig {
         &self.config
+    }
+}
+
+impl RerankBackend for SafetensorsReranker {
+    fn kind(&self) -> RerankBackendKind {
+        RerankBackendKind::Metal
+    }
+
+    fn score_candidates_with_closure(
+        &mut self,
+        request: &RerankRequest<'_>,
+    ) -> Result<Vec<f32>, ComputeError> {
+        if request.prefix_ids.is_empty() {
+            return Err(ComputeError::InvalidInput(
+                "prefix_ids must not be empty".to_owned(),
+            ));
+        }
+        if !request.closure_weight.is_finite() {
+            return Err(ComputeError::InvalidInput(format!(
+                "closure_weight must be finite, got {}",
+                request.closure_weight
+            )));
+        }
+        let lora_scales = self.compute_active_lora_scales("", "", &[]);
+        self.engine
+            .ensure_prefix_cached_with_scales(request.prefix_ids, &lora_scales)
+            .map_err(|err| ComputeError::Backend(err.to_string()))?;
+        self.engine
+            .score_candidates_with_closure(
+                request.candidate_ids,
+                &lora_scales,
+                request.closure_ids,
+                request.closure_weight,
+            )
+            .map_err(|err| ComputeError::Backend(err.to_string()))
     }
 }
 

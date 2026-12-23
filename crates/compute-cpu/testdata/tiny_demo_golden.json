@@ -1,0 +1,21 @@
+{
+  "description": "CPU reference golden scores for TinyModelBuilder demo bundle associations [(端侧, 量化), (今天, 使用), (使用, 模型)]",
+  "cases": [
+    {
+      "prefix_ids": [0, 2],
+      "candidate_ids": [[4], [5], [4, 3], [3]],
+      "closure_ids": [],
+      "closure_weight": 0.0,
+      "scores": [7.747027, 0.0, 7.747027, 0.0],
+      "tolerance": 1e-3
+    },
+    {
+      "prefix_ids": [0, 13],
+      "candidate_ids": [[14], [4], [5]],
+      "closure_ids": [],
+      "closure_weight": 0.0,
+      "scores": [7.747027, 0.0, 0.0],
+      "tolerance": 1e-3
+    }
+  ]
+}
