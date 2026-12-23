@@ -7,8 +7,9 @@ use safetensors::{Dtype, SafeTensors};
 
 use crate::ComputeError;
 
-/// A row-major linear projection `[rows, cols]` stored either densely in `f32` or as native MLX
-/// affine-quantized `U32` packed words plus per-group `scales`/`biases`.
+/// A row-major linear projection `[rows, cols]` stored either densely in `f32` or as MLX
+/// affine-quantized weights unpacked once at load into one byte per element (4-bit or 8-bit)
+/// plus per-group `scales`/`biases`.
 #[derive(Clone)]
 pub(crate) enum LinearWeights {
     Dense {
@@ -21,8 +22,7 @@ pub(crate) enum LinearWeights {
         cols: usize,
         bits: usize,
         group_size: usize,
-        words_per_row: usize,
-        words: Vec<u32>,
+        codes: Vec<u8>,
         scales: Vec<f32>,
         biases: Vec<f32>,
     },
@@ -87,6 +87,7 @@ impl LinearWeights {
         }
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     fn load_quant(
         st: &SafeTensors<'_>,
         prefix: &str,
@@ -138,6 +139,8 @@ impl LinearWeights {
         for chunk in data.as_chunks::<4>().0 {
             words.push(u32::from_le_bytes(*chunk));
         }
+        let codes = unpack_words(&words, bits);
+        debug_assert_eq!(codes.len(), rows * cols);
 
         let scales_name = format!("{prefix}.scales");
         let (scale_shape, scales) =
@@ -162,8 +165,7 @@ impl LinearWeights {
             cols,
             bits,
             group_size,
-            words_per_row,
-            words,
+            codes,
             scales,
             biases,
         })
@@ -197,27 +199,20 @@ impl LinearWeights {
             Self::Quant {
                 rows,
                 cols,
-                bits,
                 group_size,
-                words_per_row,
-                words,
+                codes,
                 scales,
                 biases,
+                ..
             } => {
                 debug_assert_eq!(x.len(), *cols);
+                let x_sums: Vec<f32> = x
+                    .chunks_exact(*group_size)
+                    .map(|group| group.iter().sum())
+                    .collect();
                 let mut out = vec![0.0f32; *rows];
                 for (r, slot) in out.iter_mut().enumerate() {
-                    *slot = quant_row_dot(
-                        r,
-                        *cols,
-                        *bits,
-                        *group_size,
-                        *words_per_row,
-                        words,
-                        scales,
-                        biases,
-                        x,
-                    );
+                    *slot = quant_row_dot(r, *cols, *group_size, codes, scales, biases, x, &x_sums);
                 }
                 out
             }
@@ -233,26 +228,18 @@ impl LinearWeights {
             }
             Self::Quant {
                 cols,
-                bits,
                 group_size,
-                words_per_row,
-                words,
+                codes,
                 scales,
                 biases,
                 ..
             } => {
                 debug_assert_eq!(x.len(), *cols);
-                quant_row_dot(
-                    row,
-                    *cols,
-                    *bits,
-                    *group_size,
-                    *words_per_row,
-                    words,
-                    scales,
-                    biases,
-                    x,
-                )
+                let x_sums: Vec<f32> = x
+                    .chunks_exact(*group_size)
+                    .map(|group| group.iter().sum())
+                    .collect();
+                quant_row_dot(row, *cols, *group_size, codes, scales, biases, x, &x_sums)
             }
         }
     }
@@ -263,20 +250,19 @@ impl LinearWeights {
             Self::Dense { cols, data, .. } => data[row * cols..(row + 1) * cols].to_vec(),
             Self::Quant {
                 cols,
-                bits,
                 group_size,
-                words_per_row,
-                words,
+                codes,
                 scales,
                 biases,
                 ..
             } => {
                 let n_groups = cols / group_size;
+                let row_codes = &codes[row * cols..(row + 1) * cols];
                 let mut out = vec![0.0f32; *cols];
                 for (c, slot) in out.iter_mut().enumerate() {
                     let g = c / group_size;
-                    let q = f32::from(extract_q(words, *words_per_row, row, c, *bits));
-                    *slot = q.mul_add(scales[row * n_groups + g], biases[row * n_groups + g]);
+                    *slot = f32::from(row_codes[c]) * scales[row * n_groups + g]
+                        + biases[row * n_groups + g];
                 }
                 out
             }
@@ -295,93 +281,92 @@ fn dense_dot(row: &[f32], x: &[f32]) -> f32 {
     let (row_chunks, row_rem) = row.as_chunks::<4>();
     let (x_chunks, x_rem) = x.as_chunks::<4>();
     for (w, v) in row_chunks.iter().zip(x_chunks) {
-        acc0 = w[0].mul_add(v[0], acc0);
-        acc1 = w[1].mul_add(v[1], acc1);
-        acc2 = w[2].mul_add(v[2], acc2);
-        acc3 = w[3].mul_add(v[3], acc3);
+        acc0 += w[0] * v[0];
+        acc1 += w[1] * v[1];
+        acc2 += w[2] * v[2];
+        acc3 += w[3] * v[3];
     }
     let mut acc = (acc0 + acc1) + (acc2 + acc3);
     for (&w, &v) in row_rem.iter().zip(x_rem) {
-        acc = w.mul_add(v, acc);
+        acc += w * v;
     }
     acc
 }
 
-/// Computes one quantized affine row dot product. When a quantization group is word-aligned
-/// (all supported Chime models: 4/8-bit with 32/64-element groups), packed words are unpacked
-/// sequentially without per-element bit-position division; otherwise it falls back to the
-/// generic extractor.
-#[allow(clippy::too_many_arguments, clippy::cast_possible_truncation)]
+/// Unpacks MLX affine-quantized `U32` weight words (little-endian nibbles/bytes, row-major)
+/// into one byte per element once at load time. Unpacked codes let the quantized matvec run
+/// as a branch-free auto-vectorizable `u8 * f32` dot product instead of a per-element bit
+/// extractor.
+fn unpack_words(words: &[u32], bits: usize) -> Vec<u8> {
+    let mut codes = Vec::with_capacity(words.len() * (32 / bits));
+    match bits {
+        4 => {
+            for &word in words {
+                for k in 0..8 {
+                    #[allow(clippy::cast_possible_truncation)]
+                    codes.push(((word >> (k * 4)) & 0xF) as u8);
+                }
+            }
+        }
+        8 => {
+            for &word in words {
+                codes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        _ => {}
+    }
+    codes
+}
+
+/// Four-way unrolled `u8` code × `f32` activation dot product. Unpacked codes keep the loop
+/// branch-free so LLVM auto-vectorizes it with portable baseline instructions.
+#[inline]
+fn dot_u8_f32(codes: &[u8], x: &[f32]) -> f32 {
+    let mut acc0 = 0.0f32;
+    let mut acc1 = 0.0f32;
+    let mut acc2 = 0.0f32;
+    let mut acc3 = 0.0f32;
+    let (code_chunks, code_rem) = codes.as_chunks::<4>();
+    let (x_chunks, x_rem) = x.as_chunks::<4>();
+    for (q, v) in code_chunks.iter().zip(x_chunks) {
+        acc0 += f32::from(q[0]) * v[0];
+        acc1 += f32::from(q[1]) * v[1];
+        acc2 += f32::from(q[2]) * v[2];
+        acc3 += f32::from(q[3]) * v[3];
+    }
+    let mut acc = (acc0 + acc1) + (acc2 + acc3);
+    for (&q, &v) in code_rem.iter().zip(x_rem) {
+        acc += f32::from(q) * v;
+    }
+    acc
+}
+
+/// Computes one quantized affine row dot product using unpacked codes and precomputed per-group
+/// activation sums. Caller guarantees `x.len() == cols` and `x_sums.len() == cols / group_size`.
+#[allow(clippy::too_many_arguments)]
 fn quant_row_dot(
     row: usize,
     cols: usize,
-    bits: usize,
     group_size: usize,
-    words_per_row: usize,
-    words: &[u32],
+    codes: &[u8],
     scales: &[f32],
     biases: &[f32],
     x: &[f32],
+    x_sums: &[f32],
 ) -> f32 {
     let n_groups = cols / group_size;
-    let elems_per_word = 32 / bits;
-    let word_aligned_group = elems_per_word > 0
-        && group_size.is_multiple_of(elems_per_word)
-        && (group_size * bits).is_multiple_of(32);
-    let row_word_base = row * words_per_row;
+    let row_codes = &codes[row * cols..(row + 1) * cols];
     let mut acc = 0.0f32;
-    if word_aligned_group {
-        let words_per_group = group_size / elems_per_word;
-        let mask = (1u32 << bits) - 1;
-        for g in 0..n_groups {
-            let x_group = &x[g * group_size..(g + 1) * group_size];
-            let x_sum: f32 = x_group.iter().sum();
-            let group_words = &words
-                [row_word_base + g * words_per_group..row_word_base + (g + 1) * words_per_group];
-            let mut dot = 0.0f32;
-            for (wi, &word) in group_words.iter().enumerate() {
-                let x_off = wi * elems_per_word;
-                let mut shift = 0u32;
-                for k in 0..elems_per_word {
-                    let q = f32::from(((word >> shift) & mask) as u8);
-                    dot = q.mul_add(x_group[x_off + k], dot);
-                    shift += bits as u32;
-                }
-            }
-            let s = scales[row * n_groups + g];
-            let b = biases[row * n_groups + g];
-            acc = dot.mul_add(s, x_sum.mul_add(b, acc));
-        }
-        return acc;
-    }
-
     for g in 0..n_groups {
         let base = g * group_size;
-        let mut dot = 0.0f32;
-        let mut x_sum = 0.0f32;
-        for (j, &xv) in x[base..base + group_size].iter().enumerate() {
-            let q = extract_q(words, words_per_row, row, base + j, bits);
-            dot = f32::from(q).mul_add(xv, dot);
-            x_sum += xv;
-        }
+        let code_group = &row_codes[base..base + group_size];
+        let x_group = &x[base..base + group_size];
+        let dot = dot_u8_f32(code_group, x_group);
         let s = scales[row * n_groups + g];
         let b = biases[row * n_groups + g];
-        acc = dot.mul_add(s, x_sum.mul_add(b, acc));
+        acc += dot * s + x_sums[g] * b;
     }
     acc
-}
-
-/// Extracts one `bits`-wide unsigned integer from an MLX packed `U32` weight row. Both 4- and
-/// 8-bit elements are naturally aligned inside 32-bit words and never straddle a word boundary.
-fn extract_q(words: &[u32], words_per_row: usize, row: usize, col: usize, bits: usize) -> u8 {
-    let bit_pos = col * bits;
-    let word = words[row * words_per_row + bit_pos / 32];
-    let shift = bit_pos % 32;
-    let mask = (1u32 << bits) - 1;
-    // The masked value is at most 255 for supported widths, so the truncation is lossless.
-    #[allow(clippy::cast_possible_truncation)]
-    let q = ((word >> shift) & mask) as u8;
-    q
 }
 
 #[cfg(test)]
@@ -389,14 +374,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extract_q_packs_4_and_8_bit_naturally() {
+    fn unpack_words_packs_4_and_8_bit_naturally() {
         let words = [0x7654_3210u32, 0xFEDC_BA98u32];
-        assert_eq!(extract_q(&words, 2, 0, 0, 4), 0);
-        assert_eq!(extract_q(&words, 2, 0, 1, 4), 1);
-        assert_eq!(extract_q(&words, 2, 0, 7, 4), 7);
-        assert_eq!(extract_q(&words, 2, 0, 15, 4), 0xF);
-        assert_eq!(extract_q(&words, 2, 0, 0, 8), 0x10);
-        assert_eq!(extract_q(&words, 2, 0, 7, 8), 0xFE);
+        let codes4 = unpack_words(&words, 4);
+        assert_eq!(codes4, (0u8..16).collect::<Vec<_>>());
+        let codes8 = unpack_words(&words, 8);
+        assert_eq!(codes8[0], 0x10);
+        assert_eq!(codes8[7], 0xFE);
+        assert_eq!(codes8.len(), 8);
     }
 
     #[test]
@@ -416,18 +401,12 @@ mod tests {
     fn quant_matvec_matches_dequantized_row() {
         // One 8-element 8-bit row, group_size 4: group0 scale 0.5 bias 0.0, group1 scale 0.25 bias
         // 1.0.
-        let mut words = [0u32; 2];
-        for c in 0u32..4 {
-            words[0] |= (c + 1) << (c * 8);
-            words[1] |= (4 - c) << (c * 8);
-        }
         let w = LinearWeights::Quant {
             rows: 1,
             cols: 8,
             bits: 8,
             group_size: 4,
-            words_per_row: 2,
-            words: words.to_vec(),
+            codes: vec![1, 2, 3, 4, 4, 3, 2, 1],
             scales: vec![0.5, 0.25],
             biases: vec![0.0, 1.0],
         };

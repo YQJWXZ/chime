@@ -9,10 +9,10 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        mpsc::{self, Sender},
+        mpsc::{self, RecvTimeoutError, Sender},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use chime_compute::{ComputeError, RerankBackend, RerankRequest};
@@ -292,11 +292,18 @@ pub(crate) struct CpuAsyncRerankResult {
     pub(crate) elapsed_ms: u64,
 }
 
+/// Quiet period after the last submitted keystroke batch before the worker starts a CPU forward
+/// pass. Keystrokes arriving inside a typing burst coalesce into one score of the latest state.
+const CPU_RERANK_DEBOUNCE_QUIET: Duration = Duration::from_millis(60);
+/// Upper bound on debounce for continuous typing so a fast typist still gets refreshed bonuses.
+const CPU_RERANK_DEBOUNCE_MAX: Duration = Duration::from_millis(200);
+
 /// Background worker executing CPU rerank batches off the keystroke hot path.
 ///
-/// Jobs are intentionally lossy: while one batch is computing, newly queued jobs are coalesced
-/// per session so only the latest keystroke generation is scored. The model's own prefix cache
-/// makes repeated keystroke batches cheap after the shared left context has been prefilled.
+/// Jobs are intentionally lossy and debounced: a typing burst is coalesced per session for up to
+/// [`CPU_RERANK_DEBOUNCE_MAX`], and only the latest keystroke generation is scored once typing
+/// pauses for [`CPU_RERANK_DEBOUNCE_QUIET`]. The model's own prefix cache makes repeated
+/// keystroke batches cheap after the shared left context has been prefilled.
 pub(crate) struct CpuAsyncReranker {
     tx: Option<Sender<CpuAsyncJob>>,
     results: Arc<Mutex<Vec<CpuAsyncRerankResult>>>,
@@ -330,10 +337,36 @@ impl CpuAsyncReranker {
             .name("chime-cpu-rerank".to_owned())
             .spawn(move || {
                 while let Ok(first_job) = rx.recv() {
+                    let burst_started = Instant::now();
+                    let mut last_arrival = burst_started;
                     let mut latest: HashMap<u64, CpuAsyncJob> = HashMap::new();
                     latest.insert(first_job.session_id, first_job);
                     while let Ok(next_job) = rx.try_recv() {
+                        last_arrival = Instant::now();
                         latest.insert(next_job.session_id, next_job);
+                    }
+                    // Settle until the typing burst goes quiet or the max debounce expires,
+                    // keeping only the latest generation per session.
+                    loop {
+                        let deadline = (last_arrival + CPU_RERANK_DEBOUNCE_QUIET)
+                            .min(burst_started + CPU_RERANK_DEBOUNCE_MAX);
+                        let Some(remaining) = deadline.checked_duration_since(Instant::now())
+                        else {
+                            break;
+                        };
+                        match rx.recv_timeout(remaining) {
+                            Ok(job) => {
+                                last_arrival = Instant::now();
+                                latest.insert(job.session_id, job);
+                                while let Ok(next_job) = rx.try_recv() {
+                                    last_arrival = Instant::now();
+                                    latest.insert(next_job.session_id, next_job);
+                                }
+                            }
+                            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                                break;
+                            }
+                        }
                     }
                     for job in latest.into_values() {
                         let bonuses =
@@ -586,6 +619,42 @@ mod tests {
     fn invalid_bundle_returns_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(CpuRerankAdapter::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn worker_debounces_typing_burst_to_latest_generation() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_demo_bundle(dir.path());
+        let adapter = CpuRerankAdapter::load(dir.path()).expect("load adapter");
+        let worker = CpuAsyncReranker::spawn(adapter, None).expect("spawn worker");
+        let candidates = vec!["量化".to_owned(), "亮化".to_owned()];
+        for generation_id in 1..=3 {
+            assert!(worker.submit(
+                7,
+                generation_id,
+                "端侧".to_owned(),
+                candidates.clone(),
+                CpuScoringMode::ClosedSentence,
+            ));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut results = Vec::new();
+        while Instant::now() < deadline {
+            results.extend(worker.drain_results());
+            if !results.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let delivered: Vec<u64> = results.iter().map(|r| r.generation_id).collect();
+        assert_eq!(
+            delivered,
+            vec![3],
+            "burst should coalesce to the latest job"
+        );
     }
 
     #[test]

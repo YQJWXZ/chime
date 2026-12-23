@@ -338,7 +338,7 @@ impl CpuRerankModel {
                             &k_all[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
                         let mut dot = 0.0f32;
                         for (&q, &k) in qh.iter().zip(kh) {
-                            dot = q.mul_add(k, dot);
+                            dot += q * k;
                         }
                         scores.push(dot * scale);
                     }
@@ -355,7 +355,7 @@ impl CpuRerankModel {
                         let vh =
                             &v_all[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
                         for (slot, &v) in out_head.iter_mut().zip(vh) {
-                            *slot = v.mul_add(weight, *slot);
+                            *slot += v * weight;
                         }
                     }
                     attn_out[t * q_dim + h * head_dim..t * q_dim + (h + 1) * head_dim]
@@ -495,7 +495,7 @@ impl CpuRerankModel {
                 let kh = &k_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
                 let mut dot = 0.0f32;
                 for (&qv, &kv) in qh.iter().zip(kh) {
-                    dot = qv.mul_add(kv, dot);
+                    dot += qv * kv;
                 }
                 *score_slot = dot * scale;
             }
@@ -511,7 +511,7 @@ impl CpuRerankModel {
                 let weight = w * inv;
                 let vh = &v_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
                 for (slot, &v) in out_head.iter_mut().zip(vh) {
-                    *slot = v.mul_add(weight, *slot);
+                    *slot += v * weight;
                 }
             }
         }
@@ -838,8 +838,8 @@ fn apply_rope(vec: &mut [f32], n_heads: usize, head_dim: usize, freqs: &[f32], p
             let (sin, cos) = angle.sin_cos();
             let x0 = vec[base + i];
             let x1 = vec[base + i + half];
-            vec[base + i] = x0.mul_add(cos, -(x1 * sin));
-            vec[base + i + half] = x1.mul_add(cos, x0 * sin);
+            vec[base + i] = x0 * cos - x1 * sin;
+            vec[base + i + half] = x1 * cos + x0 * sin;
         }
     }
 }
