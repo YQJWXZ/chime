@@ -62,3 +62,35 @@ jobs:
 
       - name: Stage-1 CLI decode smoke test
         run: cargo run -q -p chime-cli -- decode "nihao"
+
+  linux-fcitx5:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Fcitx5 and D-Bus test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake g++ pkg-config \
+            libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev \
+            fcitx5 fcitx5-modules fcitx5-chinese-addons \
+            dbus python3-gi gir1.2-glib-2.0 unzip curl ca-certificates
+
+      - name: Build Fcitx5 addon and run bridge unit tests
+        run: make fcitx5-test
+
+      - name: Fetch full offline dictionary
+        run: make linux-core-dict
+
+      - name: Run headless Fcitx5 end-to-end tests
+        run: make fcitx5-e2e
+
+      - name: Build Debian package
+        run: make linux-deb

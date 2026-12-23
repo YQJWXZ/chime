@@ -239,6 +239,7 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
     instance_->inputContextManager().registerProperty("chime", &state_factory_);
 
     const std::weak_ptr<bool> weakAlive = alive_;
+#if defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
     if (bridge_ && bridge_->valid()) {
         bridge_->registerWakeCallback([this, weakAlive]() {
             auto live = weakAlive.lock();
@@ -254,6 +255,11 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
             });
         });
     }
+#else
+    // Fcitx5 < 5.1.9 cannot marshal async wakeups onto its event loop; the portable Linux
+    // build has no async neural worker yet, so there is no callback to register.
+    (void)weakAlive;
+#endif
 
     destroyed_watcher_ = instance_->watchEvent(
         fcitx::EventType::InputContextDestroyed, fcitx::EventWatcherPhase::Default,
@@ -434,7 +440,13 @@ void ChimeAddon::applyResponse(fcitx::InputContext *ic, ChimeICState *state,
             const auto row = static_cast<int>(highlighted / kColumns);
             const auto column = static_cast<int>(highlighted % kColumns);
             list->setPage(row);
+#if defined(CHIME_FCITX5_HAS_SET_CURSOR_INDEX)
             list->setCursorIndex(column);
+#else
+            // Fcitx5 < 5.1.9 has no page-relative setCursorIndex; use the global index
+            // (row * page size + column) after selecting the row page.
+            list->setGlobalCursorIndex(row * static_cast<int>(kColumns) + column);
+#endif
         } else {
             const auto pageSize = static_cast<int>(count);
             list->setPageSize(pageSize);
@@ -459,13 +471,24 @@ void ChimeAddon::applyResponse(fcitx::InputContext *ic, ChimeICState *state,
                     }));
             }
             list->setPage(0);
+#if defined(CHIME_FCITX5_HAS_SET_CURSOR_INDEX)
             list->setCursorIndex(static_cast<int>(highlighted));
+#else
+            list->setGlobalCursorIndex(static_cast<int>(highlighted));
+#endif
         }
         panel.setCandidateList(std::move(list));
     }
 
     if (!response.toast_override.empty()) {
+#if defined(CHIME_FCITX5_HAS_CUSTOM_IM_INFO)
         instance_->showCustomInputMethodInformation(ic, response.toast_override);
+#else
+        // Fcitx5 < 5.1.11 cannot show a custom toast string; keep the status info generic.
+        if (announce && response.show_status_toast) {
+            instance_->showInputMethodInformation(ic);
+        }
+#endif
     } else if (announce && response.show_status_toast) {
         instance_->showInputMethodInformation(ic);
     }
@@ -745,6 +768,7 @@ void ChimeAddon::scheduleAsyncPoll() {
     if (!instance_ || !bridge_) {
         return;
     }
+#if defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
     std::weak_ptr<bool> weakAlive = alive_;
     instance_->eventDispatcher().schedule([this, weakAlive]() {
         auto live = weakAlive.lock();
@@ -753,6 +777,10 @@ void ChimeAddon::scheduleAsyncPoll() {
         }
         pollAsyncForAllContexts();
     });
+#else
+    // Fcitx5 < 5.1.9 has no cross-thread EventDispatcher. The portable Linux build currently
+    // never reports pending async work (no neural backend), so there is nothing to poll yet.
+#endif
 }
 
 void ChimeAddon::pollAsyncForAllContexts() {

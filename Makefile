@@ -52,7 +52,7 @@ else \
 fi
 endef
 
-.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask fcitx5-build fcitx5-test fcitx5-install fcitx5-clean clean
+.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask linux-core-dict fcitx5-build fcitx5-test fcitx5-e2e fcitx5-install fcitx5-clean linux-deb clean
 
 build:
 	@cargo build --workspace --all-targets
@@ -517,6 +517,22 @@ fcitx5-build:
 fcitx5-test: fcitx5-build
 	@ctest --test-dir "$(CURDIR)/linux/fcitx5/build" --output-on-failure
 
+linux-core-dict:
+	@CHIME_VERSION="$(VERSION)" packaging/linux/fetch-core-dict.sh "$(CORE_DICT)"
+
+linux-deb:
+	@packaging/debian/build-deb.sh "$(DIST_DIR)/packages"
+
+fcitx5-e2e: fcitx5-build
+	@test -f "$(CORE_DICT)" || { \
+		echo "dist/core.imedict is missing; run 'make linux-core-dict' or 'make build-core-dict' first" >&2; exit 1; }
+	@command -v dbus-run-session >/dev/null 2>&1 || { \
+		echo "dbus-run-session is required (install dbus)" >&2; exit 1; }
+	@python3 -c 'import gi' 2>/dev/null || { \
+		echo "python3-gi (PyGObject) is required for the Fcitx5 D-Bus end-to-end tests" >&2; exit 1; }
+	@CHIME_E2E_RESOURCES_DIR="$(DIST_DIR)" dbus-run-session -- \
+		"$(CURDIR)/linux/fcitx5/tests/run_fcitx_e2e.sh"
+
 fcitx5-install:
 	@test -f "$(CURDIR)/linux/fcitx5/build/cmake_install.cmake" || { \
 		echo "linux/fcitx5/build is missing; run 'make fcitx5-build' first" >&2; exit 1; }
@@ -526,7 +542,7 @@ fcitx5-install:
 	else \
 		install -Dm644 "$(CORE_DICT)" "$(DESTDIR)$(FCITX5_PREFIX)/share/chime/core.imedict"; \
 	fi
-	@cmake --install "$(CURDIR)/linux/fcitx5/build"
+	@DESTDIR="$(DESTDIR)" cmake --install "$(CURDIR)/linux/fcitx5/build"
 
 fcitx5-clean:
 	@rm -rf "$(CURDIR)/linux/fcitx5/build"

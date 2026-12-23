@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-find_package(Fcitx5Core 5.1.25 REQUIRED)
+find_package(Fcitx5Core 5.1.7 REQUIRED)
 find_package(Threads REQUIRED)
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
@@ -48,6 +48,16 @@ target_compile_definitions(chime-fcitx5 PRIVATE
 set_target_properties(chime-fcitx5 PROPERTIES
     PREFIX "lib"
     OUTPUT_NAME "chime-fcitx5")
+message(STATUS "Chime: building against Fcitx5Core ${Fcitx5Core_VERSION}")
+# Compatibility shims for distro Fcitx5 versions older than the Arch package used in development.
+if(Fcitx5Core_VERSION VERSION_GREATER_EQUAL 5.1.9)
+    target_compile_definitions(chime-fcitx5 PRIVATE
+        CHIME_FCITX5_HAS_EVENT_DISPATCHER=1
+        CHIME_FCITX5_HAS_SET_CURSOR_INDEX=1)
+endif()
+if(Fcitx5Core_VERSION VERSION_GREATER_EQUAL 5.1.11)
+    target_compile_definitions(chime-fcitx5 PRIVATE CHIME_FCITX5_HAS_CUSTOM_IM_INFO=1)
+endif()
 
 # Headless bridge/unit tests (no Fcitx5 or display server required).
 enable_testing()

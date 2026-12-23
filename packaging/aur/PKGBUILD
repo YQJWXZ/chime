@@ -1,0 +1,53 @@
+# Maintainer: Chime Linux port maintainers
+# AUR package for the experimental Chime Fcitx5 addon on the Linux port branch.
+# Update _repo/_branch to tyrchen/chime main once the Linux port is upstreamed.
+pkgname=chime-fcitx5-git
+pkgver=0.43.1
+pkgrel=1
+pkgdesc="Offline Chinese Pinyin input method for Fcitx5 (Chime Linux port, git)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/YQJWXZ/chime"
+license=('custom:MITNC-1.0')
+depends=('fcitx5' 'fcitx5-chinese-addons' 'gcc-libs')
+makedepends=('git' 'cmake' 'pkgconf' 'rust' 'cargo' 'curl' 'unzip')
+optdepends=(
+    'fcitx5-gtk: GTK input method module'
+    'fcitx5-qt: Qt input method module'
+    'fcitx5-configtool: configure Chime in Fcitx5'
+)
+provides=('chime-fcitx5')
+conflicts=('chime-fcitx5')
+source=("$pkgname::git+$url.git#branch=feat/linux-port")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$pkgname"
+    local desc
+    desc="$(git describe --long --tags --abbrev=7 2>/dev/null)" || desc=""
+    if [[ -n "$desc" ]]; then
+        printf '%s\n' "$desc" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+    else
+        printf '0.43.1.r0.g%s\n' "$(git rev-parse --short=7 HEAD)"
+    fi
+}
+
+prepare() {
+    cd "$pkgname"
+    # core.imedict is platform-independent; fetch it from the matching upstream release zip.
+    bash packaging/linux/fetch-core-dict.sh dist/core.imedict
+}
+
+build() {
+    cd "$pkgname"
+    make FCITX5_PREFIX=/usr fcitx5-build
+}
+
+package() {
+    cd "$pkgname"
+    make DESTDIR="$pkgdir" FCITX5_PREFIX=/usr fcitx5-install
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+    install -Dm644 docs/linux-fcitx5.md "$pkgdir/usr/share/doc/$pkgname/linux-fcitx5.md"
+    install -Dm644 packaging/linux/90-fcitx5-chime.conf \
+        "$pkgdir/usr/share/doc/$pkgname/90-fcitx5-chime.conf.example"
+}

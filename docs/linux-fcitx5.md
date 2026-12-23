@@ -32,7 +32,7 @@ Requirements:
 - Rust toolchain matching `rust-toolchain.toml` (install via [rustup](https://rustup.rs/) if your
   distro's `cargo` is older)
 - CMake >= 3.20, a C++20 compiler, `pkg-config`
-- Fcitx5 5.1.25 development headers/libraries (`Fcitx5Core`, `Fcitx5Config`, `Fcitx5Utils`)
+- Fcitx5 5.1.7+ development headers/libraries (for example Ubuntu 24.04 or newer) (`Fcitx5Core`, `Fcitx5Config`, `Fcitx5Utils`)
 
 The build links the `chime-ffi` **static** library built with `--no-default-features` (the Apple
 MLX/voice/rewrite code is compiled out on Linux).
@@ -91,8 +91,11 @@ Useful Make targets:
 ```bash
 make fcitx5-build   # configure + build addon and tests
 make fcitx5-test    # build + run ctest
+make fcitx5-e2e     # headless Fcitx5 D-Bus end-to-end tests (needs dist/core.imedict)
 make fcitx5-install # install prebuilt files (run fcitx5-build first; safe under sudo)
 make fcitx5-clean   # remove linux/fcitx5/build
+make linux-core-dict # fetch/verify core.imedict from the release zip
+make linux-deb      # build dist/packages/chime-fcitx5_*.deb
 ```
 
 ## Chinese dictionary (`core.imedict`)
@@ -185,7 +188,8 @@ The addon searches for `core.imedict` in this order: `$CHIME_RESOURCES_DIR`,
 | Commit raw input | `Enter` while composing |
 | Cancel composition | `Escape` |
 | Delete / edit | `Backspace` |
-| Toggle English mode | Clean tap of **Left or Right Shift** (default `both_shift`); in English mode keys pass through to the app |
+| Grid navigation | `Down` expands candidates into 5-row grid pages: the first `Down` opens the grid, each further `Down` moves to the next row (5 candidates, labels `1`–`5`), `Up` moves back, `Left`/`Right` move within a row, and `1`–`5` or clicking selects the visible cell |
+| Toggle English mode | Clean tap of **Left or Right Shift** (default `both_shift`); in English mode keys pass through to the app and the status shows `拼 (英)` |
 | Toggle punctuation | `Ctrl + .` switches full-width Chinese punctuation on/off |
 | Ghost completion | Not accepted on Linux yet: hidden idle `Tab` suggestions are suppressed so `Tab` always reaches the application (no ghost preview is drawn yet) |
 
@@ -194,6 +198,38 @@ Pinyin, Pangu spacing, candidate layout, paging shortcuts, `english_toggle_key`,
 watches the file's modification time and hot-reloads `config.toml` (including
 `english_toggle_key`) on the next key press or input-method activation; no Fcitx restart is needed.
 On Linux there is no Fcitx settings panel for these options yet.
+
+### Shift-tap vs Fcitx trigger keys (important)
+
+Chime's inline English toggle is a **clean modifier tap** (`english_toggle_key`, default
+`both_shift`). Fcitx itself can also react to Shift taps when a Shift-only trigger is configured,
+for example Omarchy's default:
+
+```ini
+[Hotkey/TriggerKeys]
+2=Shift+Shift_L
+```
+
+In that case tapping Left Shift switches Fcitx to `keyboard-us` (status `en`) instead of
+toggling Chime inline English (`拼 (英)`). Typed English then bypasses Chime completely, so
+`english_auto_correct` and its undo cannot trigger.
+
+To let Chime own the Shift tap, remove Shift-only triggers in `~/.config/fcitx5/config` and use
+another group-switch shortcut if desired (for example `Control+space`):
+
+```ini
+[Hotkey]
+AltTriggerKeys=
+
+[Hotkey/TriggerKeys]
+0=Zenkaku_Hankaku
+```
+
+Restart Fcitx5 after changing the config. Verify the status shows `拼 (英)` after tapping Shift
+(not plain `en`); then `Teh` + Space in a non-terminal app should produce `The ` and the toast
+`Teh → The` (custom toasts need Fcitx5 >= 5.1.11; Ubuntu 24.04's 5.1.7 still applies the
+correction but shows only generic status info). The Debian package ships an example environment
+file, and `packaging/linux/README.md` documents the same setup.
 
 ## Known limitations
 
@@ -215,17 +251,35 @@ On Linux there is no Fcitx settings panel for these options yet.
   surrounding text; otherwise Chime tracks its own committed text.
 - **Config UI**: edit `~/.config/chime/config.toml` manually; there is no Chime settings window on
   Linux.
+- **No IBus engine**: only the Fcitx5 host is implemented. Stock Ubuntu/GNOME with only IBus still
+  needs an IBus frontend.
+
+## Packaging and CI
+
+- `packaging/linux/README.md` documents manual install, desktop environment, dictionary fetching,
+  Shift-trigger setup, and verification.
+- `packaging/aur/PKGBUILD` (AUR `-git` package) installs the addon, Fcitx5 metadata, and
+  `core.imedict`.
+- `packaging/debian/build-deb.sh` builds a Debian/Ubuntu `.deb` with `core.imedict`.
+- `packaging/linux/fetch-core-dict.sh` / `make linux-core-dict` download and checksum-verify the
+  full dictionary from the matching release app zip (or use `make build-core-dict`).
+- `.github/workflows/ci.yml` has Linux portable and Fcitx5 jobs (`make fcitx5-test` and
+  `make fcitx5-e2e`).
 
 ## Smoke-test checklist
 
-Run the automated headless suite first:
+Run the automated headless suites first:
 
 ```bash
-make fcitx5-test
-# expected: "All chime bridge tests passed"
+make fcitx5-test    # bridge/unit tests
+make linux-core-dict  # if dist/core.imedict is missing
+make fcitx5-e2e     # isolated Fcitx5 D-Bus end-to-end test (needs fcitx5, dbus-run-session, python3-gi)
 ```
 
-Then verify manually in a real desktop session (X11 and Wayland):
+The Fcitx5 E2E suite covers Pinyin preedit/candidates, Space/digit selection, expanded grid
+paging/Up/Right/selection, Shift-tap inline English autocorrect + Backspace undo, `Ctrl+.`
+punctuation toggle, password-field suppression/recovery, and non-SurroundingText fallback.
+Still verify real desktop integrations (X11/Wayland, GTK/Qt apps, and multiple apps) manually:
 
 | Area | Steps | Expected |
 | --- | --- | --- |
@@ -233,9 +287,9 @@ Then verify manually in a real desktop session (X11 and Wayland):
 | Typing | Type `nihao` in a text editor/browser | Preedit `ni'hao`, candidate `你好` |
 | Commit | Press `Space` (and separately `1`) | `你好` is inserted; preedit clears |
 | Candidate selection | Type `zhongguo`, click candidate 2 in panel | Clicked candidate commits; composition clears |
-| Paging | Type a long input, press `PageDown` / `PageUp` or arrows | Highlight/page moves through candidates, then commits correctly |
+| Paging / grid | Type `shijie`, press `Down`; press `Down` again; `Up`; `Right`; click a cell | First Down opens grid; further Down/Up move rows; Right moves within row; clicked cell commits |
 | Raw commit / cancel | Compose and press `Enter`; compose and press `Escape` | `Enter` commits raw letters; `Escape` cancels composition |
-| English toggle | Tap Left Shift once, type `hello`, tap Left Shift again | First tap shows `En`/English status and `hello` goes directly to app; second returns to Chinese |
+| English toggle | Tap Left Shift once, type `hello`, tap Left Shift again | Status shows `拼 (英)`; `hello` goes to app; second tap returns to Chinese |
 | English auto-correct | In a non-terminal app, tap Shift to enter `英`, type `Teh` then `Space`; press `Backspace` once | `Teh ` becomes `The ` (toast `Teh → The`); immediate Backspace restores `Teh` (terminals are excluded by design) |
 | Punctuation | In Chinese mode press `.`; press `Ctrl + .`; press `.` again | First commits `。`; after toggle, `.` commits ASCII `.` |
 | Password field | Focus a password field (e.g. login prompt) | No candidates/preedit; keystrokes reach the field unchanged |
@@ -246,7 +300,7 @@ Then verify manually in a real desktop session (X11 and Wayland):
 ### Troubleshooting
 
 - **Chime not listed after install / old behavior after updating**: confirm the library and
-  config files exist under `${FCITX_INSTALL_ADDONDIR}` and `${FCITX_INSTALL_PKGDATADIR` (inspect
+  config files exist under `${FCITX_INSTALL_ADDONDIR}` and `${FCITX_INSTALL_PKGDATADIR}` (inspect
   `linux/fcitx5/build/install_manifest.txt`), restart the Fcitx5 **process**
   (`systemctl --user restart omarchy-fcitx5.service` on Omarchy), then check `fcitx5-diagnose`
   and Fcitx5 logs. `fcitx5-remote -r` only reloads config, not the addon library.
@@ -270,6 +324,15 @@ Then verify manually in a real desktop session (X11 and Wayland):
 
 ## Status and next steps
 
-Phase 3 of `docs/adr/0001-linux-port-and-compute-backend.md` delivers the Fcitx5 host, bridge
-tests, build targets, and this guide. IBus support, a non-Metal CPU compute backend for neural
-reranking, and Linux packaging/CI are follow-up phases.
+Phase 3 of `docs/adr/0001-linux-port-and-compute-backend.md` delivered the Fcitx5 host and bridge
+tests. Phase 6 now adds packaging (`packaging/aur/PKGBUILD`, `packaging/debian/build-deb.sh`,
+`packaging/linux/`), Linux CI (`linux-fcitx5` job), a checksum-verifying dictionary fetcher, and
+the headless Fcitx5 D-Bus end-to-end suite (`make fcitx5-e2e`). The addon supports Fcitx5
+`>= 5.1.7` (Ubuntu 24.04 ships 5.1.7); custom autocorrect toasts need Fcitx5 `>= 5.1.11`.
+
+Remaining follow-up work:
+
+- IBus frontend for stock Ubuntu/GNOME sessions (ADR Phase 3 second host).
+- Non-Metal CPU compute backend for neural reranking (ADR Phase 4); Linux currently uses
+  Stage-1 lattice/lexicon decoding only.
+- Voice dictation and rewrite ports (deferred, ADR Phase 5).

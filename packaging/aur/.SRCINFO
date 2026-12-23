@@ -1,0 +1,27 @@
+pkgbase = chime-fcitx5-git
+	pkgdesc = Offline Chinese Pinyin input method for Fcitx5 (Chime Linux port, git)
+	pkgver = 0.43.1
+	pkgrel = 1
+	url = https://github.com/YQJWXZ/chime
+	arch = x86_64
+	arch = aarch64
+	license = custom:MITNC-1.0
+	makedepends = git
+	makedepends = cmake
+	makedepends = pkgconf
+	makedepends = rust
+	makedepends = cargo
+	makedepends = curl
+	makedepends = unzip
+	depends = fcitx5
+	depends = fcitx5-chinese-addons
+	depends = gcc-libs
+	optdepends = fcitx5-gtk: GTK input method module
+	optdepends = fcitx5-qt: Qt input method module
+	optdepends = fcitx5-configtool: configure Chime in Fcitx5
+	provides = chime-fcitx5
+	conflicts = chime-fcitx5
+	source = chime-fcitx5-git::git+https://github.com/YQJWXZ/chime.git#branch=feat/linux-port
+	sha256sums = SKIP
+
+pkgname = chime-fcitx5-git
