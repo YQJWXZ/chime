@@ -13,8 +13,8 @@ installed. Voice dictation and AI rewrite are not available on Linux yet. See
 | Component | Path | Purpose |
 | --- | --- | --- |
 | Fcitx5 addon | `linux/fcitx5/src/chime_addon.{hpp,cpp}` | Engine/session lifecycle, key mapping, preedit + candidate UI, context sync |
-| Thin bridge | `linux/fcitx5/src/chime_bridge.{hpp,cpp}` | Fcitx-independent wrapper over `chime-ffi` plus JSON decoding and modifier-tap state machine |
-| JSON parser | `linux/fcitx5/src/json.{hpp,cpp}` | Dependency-free `EngineResponse` parser |
+| Shared bridge | `linux/common/src/chime_bridge.{hpp,cpp}` | Fcitx5/IBus-independent wrapper over `chime-ffi` plus JSON decoding and modifier-tap state machine (also used by the IBus frontend) |
+| JSON parser | `linux/common/src/json.{hpp,cpp}` | Dependency-free `EngineResponse` parser |
 | Tests | `linux/fcitx5/tests/chime_bridge_test.cpp` | Headless bridge/state-machine tests (`ctest`) |
 | Addon metadata | `linux/fcitx5/data/chime.conf`, `chime-inputmethod.conf` | Fcitx5 addon + `Chime 拼音` input-method registration |
 
@@ -270,20 +270,22 @@ file, and `packaging/linux/README.md` documents the same setup.
   surrounding text; otherwise Chime tracks its own committed text.
 - **Config UI**: edit `~/.config/chime/config.toml` manually; there is no Chime settings window on
   Linux.
-- **No IBus engine**: only the Fcitx5 host is implemented. Stock Ubuntu/GNOME with only IBus still
-  needs an IBus frontend.
+- **IBus frontend**: a native IBus engine now covers stock Ubuntu/GNOME and other IBus desktops;
+  see [`docs/linux-ibus.md`](linux-ibus.md). Only one input framework (Fcitx5 or IBus) should be
+  active in a session at a time.
 
 ## Packaging and CI
 
 - `packaging/linux/README.md` documents manual install, desktop environment, dictionary fetching,
-  Shift-trigger setup, and verification.
-- `packaging/aur/PKGBUILD` (AUR `-git` package) installs the addon, Fcitx5 metadata, and
-  `core.imedict`.
-- `packaging/debian/build-deb.sh` builds a Debian/Ubuntu `.deb` with `core.imedict`.
+  Shift-trigger setup, and verification for both Linux hosts.
+- `packaging/aur/PKGBUILD` (AUR `-git` package) installs the Fcitx5 addon, Fcitx5 metadata, and
+  `core.imedict`; `packaging/aur/ibus/PKGBUILD` packages the IBus engine.
+- `packaging/debian/build-deb.sh` builds the Fcitx5 `.deb` with `core.imedict`;
+  `packaging/debian/build-ibus-deb.sh` builds the IBus `.deb`.
 - `packaging/linux/fetch-core-dict.sh` / `make linux-core-dict` download and checksum-verify the
   full dictionary from the matching release app zip (or use `make build-core-dict`).
-- `.github/workflows/ci.yml` has Linux portable and Fcitx5 jobs (`make fcitx5-test` and
-  `make fcitx5-e2e`).
+- `.github/workflows/ci.yml` has Linux portable, Fcitx5, and IBus jobs (`make fcitx5-test`,
+  `make fcitx5-e2e`, `make ibus-test`, `make ibus-e2e`).
 
 ## Smoke-test checklist
 
@@ -344,15 +346,18 @@ Still verify real desktop integrations (X11/Wayland, GTK/Qt apps, and multiple a
 ## Status and next steps
 
 Phase 3 of `docs/adr/0001-linux-port-and-compute-backend.md` delivered the Fcitx5 host and bridge
-tests. Phase 6 now adds packaging (`packaging/aur/PKGBUILD`, `packaging/debian/build-deb.sh`,
+tests. Phase 6 adds packaging (`packaging/aur/PKGBUILD`, `packaging/debian/build-deb.sh`,
 `packaging/linux/`), Linux CI (`linux-fcitx5` job), a checksum-verifying dictionary fetcher, and
-the headless Fcitx5 D-Bus end-to-end suite (`make fcitx5-e2e`). The addon supports Fcitx5
-`>= 5.1.7` (Ubuntu 24.04 ships 5.1.7); custom autocorrect toasts need Fcitx5 `>= 5.1.11`.
+the headless Fcitx5 D-Bus end-to-end suite (`make fcitx5-e2e`). The companion IBus frontend now
+shares `linux/common/src/chime_bridge.*` and has its own build, packaging, CI, and headless E2E
+coverage (`docs/linux-ibus.md`). The Fcitx5 addon supports Fcitx5 `>= 5.1.7` (Ubuntu 24.04 ships
+5.1.7); custom autocorrect toasts need Fcitx5 `>= 5.1.11`.
 
 Remaining follow-up work:
 
 - Further CPU rerank tuning on full-size bundles (safe-Rust weight repacking, the prefix KV cache,
   async debouncing, and a full-size benchmark example are now in place; CPU scores still run on
   one worker thread).
-- IBus frontend for stock Ubuntu/GNOME sessions (ADR Phase 3 second host).
+- Real-desktop verification of the IBus host (stock Ubuntu/GNOME, Wayland/X11, Qt apps); see
+  [`docs/linux-ibus.md`](linux-ibus.md).
 - Voice dictation and rewrite ports (deferred, ADR Phase 5).

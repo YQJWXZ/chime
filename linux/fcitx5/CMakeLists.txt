@@ -38,11 +38,12 @@ set_target_properties(chime_ffi PROPERTIES
 # Fcitx5 addon module: libchime-fcitx5.so
 add_library(chime-fcitx5 MODULE
     src/chime_addon.cpp
-    src/chime_bridge.cpp
-    src/json.cpp)
+    "${CHIME_ROOT}/linux/common/src/chime_bridge.cpp"
+    "${CHIME_ROOT}/linux/common/src/json.cpp")
 add_dependencies(chime-fcitx5 chime_ffi_cargo)
 target_include_directories(chime-fcitx5 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CHIME_ROOT}/linux/common/src"
     "${CHIME_ROOT}/crates/ffi/include")
 target_link_libraries(chime-fcitx5 PRIVATE
     Fcitx5::Core
@@ -69,11 +70,12 @@ endif()
 enable_testing()
 add_executable(chime_bridge_test
     tests/chime_bridge_test.cpp
-    src/chime_bridge.cpp
-    src/json.cpp)
+    "${CHIME_ROOT}/linux/common/src/chime_bridge.cpp"
+    "${CHIME_ROOT}/linux/common/src/json.cpp")
 add_dependencies(chime_bridge_test chime_ffi_cargo)
 target_include_directories(chime_bridge_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CHIME_ROOT}/linux/common/src"
     "${CHIME_ROOT}/crates/ffi/include")
 target_link_libraries(chime_bridge_test PRIVATE chime_ffi)
 target_compile_options(chime_bridge_test PRIVATE -Wall -Wextra)

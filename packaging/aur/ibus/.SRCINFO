@@ -1,0 +1,24 @@
+pkgbase = chime-ibus-git
+	pkgdesc = Offline Chinese Pinyin input method for IBus (Chime Linux port, git)
+	pkgver = 0.43.1
+	pkgrel = 1
+	url = https://github.com/YQJWXZ/chime
+	arch = x86_64
+	arch = aarch64
+	license = custom:MITNC-1.0
+	makedepends = git
+	makedepends = cmake
+	makedepends = pkgconf
+	makedepends = rust
+	makedepends = cargo
+	makedepends = curl
+	makedepends = unzip
+	depends = ibus
+	depends = libibus
+	depends = gcc-libs
+	provides = chime-ibus
+	conflicts = chime-ibus
+	source = chime-ibus-git::git+https://github.com/YQJWXZ/chime.git#branch=feat/linux-port
+	sha256sums = SKIP
+
+pkgname = chime-ibus-git

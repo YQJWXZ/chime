@@ -17,3 +17,4 @@ personal-*
 /ios/Resources/core.imedict
 /ios/Resources/mlx.metallib
 /linux/fcitx5/build/
+/linux/ibus/build/

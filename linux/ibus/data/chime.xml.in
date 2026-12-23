@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+    <name>org.freedesktop.IBus.Chime</name>
+    <description>Chime Pinyin input method</description>
+    <exec>@CHIME_IBUS_ENGINE_PATH@</exec>
+    <version>1.0.0</version>
+    <author>Chime Linux port maintainers</author>
+    <license>MITNC-1.0</license>
+    <homepage>https://github.com/tyrchen/chime</homepage>
+    <textdomain>chime</textdomain>
+    <engines>
+        <engine>
+            <name>chime</name>
+            <language>zh_CN</language>
+            <license>MITNC-1.0</license>
+            <author>Chime Linux port maintainers</author>
+            <layout>us</layout>
+            <longname>Chime Pinyin</longname>
+            <description>Offline Chinese Pinyin input method</description>
+            <icon>input-keyboard</icon>
+            <rank>1</rank>
+        </engine>
+    </engines>
+</component>

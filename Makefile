@@ -52,7 +52,7 @@ else \
 fi
 endef
 
-.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask linux-core-dict fcitx5-build fcitx5-test fcitx5-e2e fcitx5-install fcitx5-clean linux-deb clean
+.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask linux-core-dict fcitx5-build fcitx5-test fcitx5-e2e fcitx5-install fcitx5-clean ibus-build ibus-test ibus-e2e ibus-install ibus-clean linux-deb linux-ibus-deb clean
 
 build:
 	@cargo build --workspace --all-targets
@@ -546,6 +546,45 @@ fcitx5-install:
 
 fcitx5-clean:
 	@rm -rf "$(CURDIR)/linux/fcitx5/build"
+
+IBUS_PREFIX ?= /usr
+
+ibus-build:
+	@cmake -S linux/ibus -B "$(CURDIR)/linux/ibus/build" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX="$(IBUS_PREFIX)" \
+		-DCHIME_FFI_TARGET_DIR="$(CARGO_TARGET_DIR)"
+	@cmake --build "$(CURDIR)/linux/ibus/build" --parallel
+
+ibus-test: ibus-build
+	@ctest --test-dir "$(CURDIR)/linux/ibus/build" --output-on-failure
+
+ibus-e2e: ibus-build
+	@test -f "$(CORE_DICT)" || { \
+		echo "dist/core.imedict is missing; run 'make linux-core-dict' or 'make build-core-dict' first" >&2; exit 1; }
+	@command -v dbus-run-session >/dev/null 2>&1 || { \
+		echo "dbus-run-session is required (install dbus)" >&2; exit 1; }
+	@python3 -c 'import gi' 2>/dev/null || { \
+		echo "python3-gi (PyGObject) is required for the IBus end-to-end tests" >&2; exit 1; }
+	@CHIME_E2E_RESOURCES_DIR="$(DIST_DIR)" dbus-run-session -- \
+		"$(CURDIR)/linux/ibus/tests/run_ibus_e2e.sh"
+
+ibus-install:
+	@test -f "$(CURDIR)/linux/ibus/build/cmake_install.cmake" || { \
+		echo "linux/ibus/build is missing; run 'make ibus-build' first" >&2; exit 1; }
+	@if [ ! -f "$(CORE_DICT)" ]; then \
+		echo "WARNING: dist/core.imedict is missing; Chime will use the tiny built-in test lexicon." >&2; \
+		echo "         Run 'make build-core-dict' or extract core.imedict from a release app zip." >&2; \
+	else \
+		install -Dm644 "$(CORE_DICT)" "$(DESTDIR)$(IBUS_PREFIX)/share/chime/core.imedict"; \
+	fi
+	@DESTDIR="$(DESTDIR)" cmake --install "$(CURDIR)/linux/ibus/build"
+
+ibus-clean:
+	@rm -rf "$(CURDIR)/linux/ibus/build"
+
+linux-ibus-deb:
+	@packaging/debian/build-ibus-deb.sh "$(DIST_DIR)/packages"
 
 homebrew-cask:
 	@python3 tools/generate_homebrew_cask.py

@@ -1,0 +1,46 @@
+# Maintainer: Chime Linux port maintainers
+# AUR package for the experimental Chime IBus engine on the Linux port branch.
+# Update _repo/_branch to tyrchen/chime main once the Linux port is upstreamed.
+pkgname=chime-ibus-git
+pkgver=0.43.1
+pkgrel=1
+pkgdesc="Offline Chinese Pinyin input method for IBus (Chime Linux port, git)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/YQJWXZ/chime"
+license=('custom:MITNC-1.0')
+depends=('ibus' 'libibus' 'gcc-libs')
+makedepends=('git' 'cmake' 'pkgconf' 'rust' 'cargo' 'curl' 'unzip')
+provides=('chime-ibus')
+conflicts=('chime-ibus')
+source=("$pkgname::git+$url.git#branch=feat/linux-port")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$pkgname"
+    local desc
+    desc="$(git describe --long --tags --abbrev=7 2>/dev/null)" || desc=""
+    if [[ -n "$desc" ]]; then
+        printf '%s\n' "$desc" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+    else
+        printf '0.43.1.r0.g%s\n' "$(git rev-parse --short=7 HEAD)"
+    fi
+}
+
+prepare() {
+    cd "$pkgname"
+    # core.imedict is platform-independent; fetch it from the matching upstream release zip.
+    bash packaging/linux/fetch-core-dict.sh dist/core.imedict
+}
+
+build() {
+    cd "$pkgname"
+    make IBUS_PREFIX=/usr ibus-build
+}
+
+package() {
+    cd "$pkgname"
+    make DESTDIR="$pkgdir" IBUS_PREFIX=/usr ibus-install
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+    install -Dm644 docs/linux-ibus.md "$pkgdir/usr/share/doc/$pkgname/linux-ibus.md"
+}

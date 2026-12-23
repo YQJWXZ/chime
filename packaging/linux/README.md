@@ -1,67 +1,132 @@
 # Linux packaging and desktop integration
 
-Chime's Linux frontend is a Fcitx5 addon (`libchime-fcitx5.so`) backed by `chime-ffi` built
-with `--no-default-features --features neural-cpu` (portable Rust + optional pure-Rust CPU
-reranker, no Apple MLX/Metal code). The lexical dictionary `core.imedict` is platform-independent
-and is taken from the official release zip.
+Chime ships two Linux input-method frontends backed by the same portable `chime-ffi` library
+(`--no-default-features --features neural-cpu`; portable Rust + optional pure-Rust CPU reranker,
+no Apple MLX/Metal code) and shared bridge (`linux/common/`):
+
+- **Fcitx5 addon** (`linux/fcitx5/`) — `libchime-fcitx5.so`
+- **IBus engine** (`linux/ibus/`) — `chime-ibus-engine`
+
+The lexical dictionary `core.imedict` is platform-independent and is taken from the official
+release zip. Both hosts share `~/.config/chime/config.toml` and the same XDG data directories,
+so choose one input framework per session (do not run Fcitx5 and IBus as active input methods
+simultaneously).
 
 ## What ships
 
-| Path | Purpose |
-| --- | --- |
-| `/usr/lib/.../fcitx5/libchime-fcitx5.so` | Fcitx5 addon shared library |
-| `/usr/share/fcitx5/addon/chime.conf` | Fcitx5 addon registration |
-| `/usr/share/fcitx5/inputmethod/chime.conf` | Fcitx5 input method metadata ("Chime 拼音") |
-| `/usr/share/chime/core.imedict` | Full offline Chinese lexicon |
-| `/usr/share/doc/chime-fcitx5/` | Docs, license, example `environment.d` file |
+| Host | Path | Purpose |
+| --- | --- | --- |
+| Fcitx5 | `/usr/lib/.../fcitx5/libchime-fcitx5.so` | Fcitx5 addon shared library |
+| Fcitx5 | `/usr/share/fcitx5/addon/chime.conf` | Fcitx5 addon registration |
+| Fcitx5 | `/usr/share/fcitx5/inputmethod/chime.conf` | Fcitx5 input-method metadata ("Chime 拼音") |
+| IBus | `/usr/lib/ibus/chime-ibus-engine` (multiarch `lib/<triplet>/ibus/`) | IBus engine executable |
+| IBus | `/usr/share/ibus/component/chime.xml` | IBus component registration with absolute engine path |
+| Shared | `/usr/share/chime/core.imedict` | Full offline Chinese lexicon |
+| Shared | `/usr/share/doc/<package>/` | Host docs, license, example environment file |
 
 ## Install options
 
-1. **Manual install from source**
-   ```bash
-   make linux-core-dict     # downloads core.imedict from the matching release zip
-   make fcitx5-build
-   sudo make fcitx5-install # FCITX5_PREFIX defaults to /usr
-   systemctl --user restart fcitx5.service
-   ```
-   To install for the current user only without root:
-   ```bash
-   make fcitx5-build FCITX5_PREFIX="$HOME/.local"
-   make fcitx5-install FCITX5_PREFIX="$HOME/.local"
-   ```
-   Fcitx5 must then search the user addon dir as well, for example
-   `export FCITX_ADDON_DIRS="$HOME/.local/lib/fcitx5:/usr/lib/fcitx5"` (adjust the system path
-   for multiarch distros). The addon finds `$HOME/.local/share/chime/core.imedict` via
-   `XDG_DATA_HOME` automatically.
+### 1. Manual install from source
 
-2. **AUR (Arch Linux)** — `packaging/aur/PKGBUILD`
-   ```bash
-   cd packaging/aur
-   makepkg -si
-   ```
-   This is a `-git` package tracking the Linux port branch; the PKGBUILD fetches the full
-   `core.imedict` during `prepare()`. Update `_repo`/branch to upstream once merged.
+First fetch or build the dictionary if `dist/core.imedict` is missing:
 
-3. **Ubuntu / Debian `.deb`** — `packaging/debian/build-deb.sh`
-   ```bash
-   packaging/debian/build-deb.sh
-   sudo apt install ./dist/packages/chime-fcitx5_*_amd64.deb
-   ```
-   Depends on `fcitx5 (>= 5.1.7)`, `fcitx5-chinese-addons`, and recommends a GTK/Qt frontend.
-   Includes `core.imedict`. Build the `.deb` on the target distribution (or in a container for
-   it) so the addon links against that release's Fcitx5 ABI; Ubuntu 24.04 ships Fcitx5 5.1.7.
+```bash
+make linux-core-dict     # downloads core.imedict from the matching release zip
+# or: make build-core-dict
+```
 
-4. **Desktop session environment** — `packaging/linux/90-fcitx5-chime.conf`
-   Copy to `/etc/environment.d/` or `~/.config/environment.d/`, then log out/in:
-   ```
-   XMODIFIERS=@im=fcitx
-   GTK_IM_MODULE=fcitx
-   QT_IM_MODULE=fcitx
-   SDL_IM_MODULE=fcitx
-   ```
-   On Wayland, compositor text-input support and the GTK/Qt Fcitx5 modules should also be
-   installed (`fcitx5-frontend-gtk3`, `fcitx5-frontend-gtk4`, `fcitx5-frontend-qt5` on Debian;
-   `fcitx5-gtk`, `fcitx5-qt` on Arch).
+**Fcitx5**
+
+```bash
+make fcitx5-build
+sudo make fcitx5-install  # FCITX5_PREFIX defaults to /usr
+systemctl --user restart fcitx5.service   # or restart Fcitx5 / log out-in
+```
+
+For a current-user-only install without root:
+
+```bash
+make fcitx5-build FCITX5_PREFIX="$HOME/.local"
+make fcitx5-install FCITX5_PREFIX="$HOME/.local"
+```
+
+Fcitx5 must then search the user addon dir as well, for example
+`export FCITX_ADDON_DIRS="$HOME/.local/lib/fcitx5:/usr/lib/fcitx5"` (adjust the system path for
+multiarch distros). The addon finds `$HOME/.local/share/chime/core.imedict` via XDG data paths.
+
+**IBus**
+
+```bash
+make ibus-build
+sudo make ibus-install    # IBUS_PREFIX defaults to /usr
+ibus restart             # or log out/in so IBus rescans component XML
+ibus list-engine | grep -i chime
+ibus engine chime        # or add "Chime Pinyin" in ibus-setup
+```
+
+For a current-user-only install into `$HOME/.local`, configure CMake with that prefix and make
+the component XML discoverable via `IBUS_COMPONENT_PATH` (see `docs/linux-ibus.md`). For the
+standard `/usr` install, no extra environment is needed. IBus uses its own trigger keys
+(typically `Ctrl+Space`/`Super+Space`) and does not conflict with Chime's Shift-tap English toggle.
+
+### 2. AUR (Arch Linux)
+
+- Fcitx5 package: `packaging/aur/PKGBUILD` (`chime-fcitx5-git`)
+  ```bash
+  cd packaging/aur
+  makepkg -si
+  ```
+- IBus package: `packaging/aur/ibus/PKGBUILD` (`chime-ibus-git`)
+  ```bash
+  cd packaging/aur/ibus
+  makepkg -si
+  ```
+
+Both PKGBUILDs fetch the full `core.imedict` during `prepare()`. They are `-git` packages
+tracking the Linux port branch (`feat/linux-port` on the fork); update `_repo`/branch entries
+once merged upstream.
+
+### 3. Ubuntu / Debian `.deb`
+
+- Fcitx5 package:
+  ```bash
+  packaging/debian/build-deb.sh
+  sudo apt install ./dist/packages/chime-fcitx5_*_amd64.deb
+  ```
+  Depends on `fcitx5 (>= 5.1.7)`, `fcitx5-chinese-addons`, and recommends GTK/Qt frontends.
+- IBus package:
+  ```bash
+  packaging/debian/build-ibus-deb.sh
+  sudo apt install ./dist/packages/chime-ibus_*_amd64.deb
+  ```
+  Depends on `ibus` and `libibus-1.0-5`; includes the engine, component XML, and `core.imedict`.
+
+Build the `.deb` on the target distribution (or in a container for it) so the frontend links
+against that release's libraries; Ubuntu 24.04 ships Fcitx5 5.1.7 and IBus 1.5.x.
+
+### 4. Desktop session environment
+
+For Fcitx5 on Wayland compositors, copy `packaging/linux/90-fcitx5-chime.conf` to
+`/etc/environment.d/` or `~/.config/environment.d/` (and ensure the compositor starts Fcitx5):
+
+```ini
+XMODIFIERS=@im=fcitx
+GTK_IM_MODULE=fcitx
+QT_IM_MODULE=fcitx
+SDL_IM_MODULE=fcitx
+```
+
+Install the GTK/Qt frontends (`fcitx5-frontend-gtk3`, `fcitx5-frontend-gtk4`,
+`fcitx5-frontend-qt5` on Debian; `fcitx5-gtk`, `fcitx5-qt` on Arch).
+
+For IBus, stock GNOME starts IBus automatically; on other sessions start `ibus-daemon -drx` and
+set the following where applications do not pick IBus up themselves:
+
+```ini
+GTK_IM_MODULE=ibus
+QT_IM_MODULE=ibus
+XMODIFIERS=@im=ibus
+```
 
 ## Fcitx configuration: avoid stealing the Shift tap
 
@@ -71,6 +136,7 @@ default/Omarchy-hotkey config may bind `Shift+Shift_L` (or `AltTriggerKeys=Shift
 instead of toggling Chime inline English, so `english_auto_correct` never runs.
 
 In `~/.config/fcitx5/config`, remove bare-Shift triggers:
+
 ```ini
 [Hotkey]
 AltTriggerKeys=
@@ -78,29 +144,46 @@ AltTriggerKeys=
 [Hotkey/TriggerKeys]
 0=Zenkaku_Hankaku
 ```
+
 Use another Fcitx group-switch shortcut if needed, such as `Control+space` via
 `TriggerKeys` / `EnumerateForwardKeys`, and keep Shift taps for Chime. Restart Fcitx after editing.
 When Shift tap works, the Chime status reads `拼 (英)` (not `en` from `keyboard-us`).
 
+IBus does not normally bind bare Shift taps, so the default Chime configuration works without
+extra hotkey changes.
+
 ## Verification
 
-- Headless unit/bridge tests: `make fcitx5-test`
-- Headless Fcitx5 D-Bus end-to-end test (isolated session bus, config, and data dirs):
+- Headless unit tests:
   ```bash
-  make linux-core-dict   # if dist/core.imedict is missing
-  make fcitx5-e2e
+  make fcitx5-test   # Fcitx5 bridge/state tests
+  make ibus-test     # IBus keymap/modifier tests
   ```
-  `make fcitx5-e2e` runs `linux/fcitx5/tests/run_fcitx_e2e.sh` under `dbus-run-session`; it
-  needs `fcitx5`, `dbus-run-session`, and `python3-gi`. It covers pinyin preedit/candidates,
-  Space/digit selection, 5-row grid paging/Up/Right/click selection, Shift-tap inline English
-  autocorrect + undo, `Ctrl+.` punctuation toggle, password-field suppression, and the
-  non-SurroundingText `ForwardKey` fallback.
-- End-to-end automation is wired into `.github/workflows/ci.yml` (`linux-fcitx5` job).
+- Headless end-to-end tests (isolated session bus, config, and data dirs):
+  ```bash
+  make fcitx5-e2e    # requires fcitx5, dbus-run-session, python3-gi
+  make ibus-e2e      # requires ibus, dbus-run-session, python3-gi + IBus typelib
+  ```
+  Both need `dist/core.imedict` (`make linux-core-dict` or `make build-core-dict`).
+- CI: `.github/workflows/ci.yml` runs `linux-fcitx5` (`fcitx5-test`, `fcitx5-e2e`, `linux-deb`)
+  and `linux-ibus` (`ibus-test`, `ibus-e2e`, `linux-ibus-deb`).
 
 ## Current limitations (tracked in `docs/adr/0001-linux-port-and-compute-backend.md`)
 
-- Linux build uses `chime-ffi --no-default-features --features neural-cpu`: optional pure-Rust
+- Linux builds use `chime-ffi --no-default-features --features neural-cpu`: optional pure-Rust
   CPU neural reranking when a compatible bundle is placed in `~/.local/share/chime/neural/`
-  (background async worker with wake/poll delivery on Fcitx5 >= 5.1.9; Stage-1 fallback
-  otherwise); voice input and AI rewrite are not available.
-- Only the Fcitx5 host is implemented (no IBus engine yet).
+  (background async worker with wake/poll delivery; Stage-1 fallback otherwise). Voice input and
+  AI rewrite are not available.
+- Fcitx5 and IBus frontends are both native; only one input framework should be active per
+  session. Real desktop verification on GNOME/Wayland/X11 and GTK/Qt apps is still recommended.
+- No custom Chime candidate window on Linux: the host panel renders preedit/candidates; the 5×5
+  grid is approximated as five 1×5 rows (one row per page, labels `1`–`5`), with clicks/digits
+  mapping to the visible row cell.
+- No ghost completion preview: hidden idle `Tab` suggestions are suppressed so `Tab` reaches the
+  app.
+- `replace_prev_chars` (inline English autocorrect/undo) uses `DeleteSurroundingText` when the
+  client advertises SurroundingText, otherwise best-effort forwarded Backspace events.
+- Config is edited manually in `~/.config/chime/config.toml` (hot-reloaded); there is no Linux
+  settings UI.
+- See `docs/linux-fcitx5.md` and `docs/linux-ibus.md` for per-host setup, usage, and
+  troubleshooting.

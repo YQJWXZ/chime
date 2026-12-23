@@ -94,3 +94,34 @@ jobs:
 
       - name: Build Debian package
         run: make linux-deb
+
+  linux-ibus:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install IBus and D-Bus test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake g++ pkg-config \
+            libibus-1.0-dev ibus gir1.2-ibus-1.0 dconf-service \
+            dbus python3-gi gir1.2-glib-2.0 unzip curl ca-certificates
+
+      - name: Build IBus engine and run bridge unit tests
+        run: make ibus-test
+
+      - name: Fetch full offline dictionary
+        run: make linux-core-dict
+
+      - name: Run headless IBus end-to-end tests
+        run: make ibus-e2e
+
+      - name: Build IBus Debian package
+        run: make linux-ibus-deb
