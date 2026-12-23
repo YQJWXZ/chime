@@ -151,6 +151,8 @@ public:
     void syncContextFromSurrounding(std::uint64_t session_id, std::string_view full_text,
                                     unsigned int cursor);
     void setSecureInput(bool secure_input);
+    /// Hot-reloads `config.toml`, dictionaries, and packs (`chime_reload_assets`).
+    void reloadAssets();
 
     /// Registers a thread-safe wake callback invoked when async rerank work lands. On Linux the
     /// engine is offline so the C ABI never invokes it; callers still wire it for parity.

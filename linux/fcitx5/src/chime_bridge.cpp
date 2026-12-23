@@ -416,6 +416,12 @@ void ChimeBridge::setSecureInput(bool secure_input) {
     }
 }
 
+void ChimeBridge::reloadAssets() {
+    if (engine_) {
+        chime_reload_assets(engine_);
+    }
+}
+
 void ChimeBridge::registerWakeCallback(std::function<void()> callback) {
     wake_callback_ = std::move(callback);
     if (!engine_) {

@@ -9,6 +9,7 @@
 #include <fcitx/instance.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -53,6 +54,8 @@ public:
 
     /// Called by candidate words when the user clicks a candidate.
     void selectCandidate(fcitx::InputContext *inputContext, std::size_t page_relative_index);
+    /// Selects a candidate by its global index (used by the paged 5x5 grid view).
+    void selectCandidateGlobal(fcitx::InputContext *inputContext, std::size_t global_index);
 
 private:
     chime::ChimeICState *ensureState(fcitx::InputContext *ic);
@@ -64,10 +67,14 @@ private:
     void toggleEnglish(fcitx::InputContext *ic, chime::ChimeICState *state);
     void pollAsyncForAllContexts();
     void scheduleAsyncPoll();
+    void maybeReloadConfig();
+    void rememberConfigMtime();
 
     fcitx::Instance *instance_ = nullptr;
     std::unique_ptr<chime::ChimeBridge> bridge_;
     std::string toggle_rule_ = "both_shift";
+    std::filesystem::file_time_type config_mtime_{};
+    bool config_mtime_known_ = false;
     fcitx::SimpleInputContextPropertyFactory<chime::ChimeICState> state_factory_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> destroyed_watcher_;

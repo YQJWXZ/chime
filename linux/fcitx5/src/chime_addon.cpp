@@ -79,6 +79,18 @@ std::string findResourcesDir() {
     return {};
 }
 
+std::string configFilePath() {
+    const char *xdgConfig = std::getenv("XDG_CONFIG_HOME");
+    if (xdgConfig && *xdgConfig) {
+        return std::string(xdgConfig) + "/chime/config.toml";
+    }
+    const char *home = std::getenv("HOME");
+    if (home && *home) {
+        return std::string(home) + "/.config/chime/config.toml";
+    }
+    return {};
+}
+
 /// Input method virtual key code mapping onto the macOS codes consumed by
 /// `chime_core::VirtualKey::from_code`.
 std::uint16_t specialKeyCode(fcitx::KeySym sym) {
@@ -219,6 +231,7 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
     }
     if (bridge_ && bridge_->valid()) {
         toggle_rule_ = bridge_->getConfigString("english_toggle_key", "both_shift");
+        rememberConfigMtime();
     } else {
         FCITX_WARN() << "Chime: failed to initialize chime engine";
     }
@@ -352,10 +365,19 @@ void ChimeAddon::applyResponse(fcitx::InputContext *ic, ChimeICState *state,
     state->last_response = response;
 
     if (!response.committed_text.empty()) {
-        if (response.replace_prev_chars > 0 &&
-            ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
-            ic->deleteSurroundingText(-static_cast<int>(response.replace_prev_chars),
-                                      static_cast<unsigned int>(response.replace_prev_chars));
+        if (response.replace_prev_chars > 0) {
+            if (ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
+                ic->deleteSurroundingText(-static_cast<int>(response.replace_prev_chars),
+                                          static_cast<unsigned int>(response.replace_prev_chars));
+            } else {
+                // Fallback for clients without SurroundingText: synthesize Backspace events so
+                // the previous word is removed before committing the replacement.
+                const fcitx::Key backspace(FcitxKey_BackSpace);
+                for (std::size_t i = 0; i < response.replace_prev_chars; ++i) {
+                    ic->forwardKey(backspace, false);
+                    ic->forwardKey(backspace, true);
+                }
+            }
         }
         ic->commitString(response.committed_text);
     }
@@ -382,36 +404,63 @@ void ChimeAddon::applyResponse(fcitx::InputContext *ic, ChimeICState *state,
 
     if (!response.candidates.empty()) {
         auto list = std::make_unique<fcitx::CommonCandidateList>();
-        const auto pageSize = static_cast<int>(response.candidates.size());
-        list->setPageSize(pageSize);
-        const bool vertical = response.grid_expanded || response.candidate_layout == "vertical";
-        list->setLayoutHint(vertical ? fcitx::CandidateLayoutHint::Vertical
-                                     : fcitx::CandidateLayoutHint::Horizontal);
-        // CommonCandidateList only pre-fills 10 labels; an expanded 5x5 grid has 25
-        // candidates, so provide a label for every slot or Fcitx5 aborts on label(10+).
-        std::vector<std::string> labels;
-        labels.reserve(response.candidates.size());
-        for (std::size_t i = 0; i < response.candidates.size(); ++i) {
-            const std::size_t number = response.grid_expanded ? (i % 5) + 1 : i + 1;
-            labels.push_back(std::to_string(number));
-        }
-        list->setLabels(labels);
         std::weak_ptr<bool> weakAlive = alive_;
-        for (int i = 0; i < pageSize; ++i) {
-            const std::string &text = response.candidates[static_cast<std::size_t>(i)].text;
-            list->append(std::make_unique<ChimeCandidateWord>(
-                fcitx::Text(text), [this, weakAlive, i](fcitx::InputContext *context) {
-                    auto live = weakAlive.lock();
-                    if (!live || !*live || context == nullptr) {
-                        return;
-                    }
-                    selectCandidate(context, static_cast<std::size_t>(i));
-                }));
+        const std::size_t count = response.candidates.size();
+        const std::size_t highlighted =
+            std::min(response.highlighted_index, count - 1);
+        if (response.grid_expanded) {
+            // Core expands the grid to up to 25 candidates (5 columns x 5 rows). Fcitx's
+            // built-in panel cannot draw a simultaneous grid, so show one 5-candidate row per
+            // page with labels 1-5; digits and clicks map to the exact core grid cell.
+            constexpr std::size_t kColumns = 5;
+            constexpr std::size_t kGridPageSize = kColumns * kColumns;
+            const std::size_t gridBase = response.page_index * kGridPageSize;
+            list->setPageSize(static_cast<int>(kColumns));
+            list->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
+            list->setLabels({"1", "2", "3", "4", "5"});
+            for (std::size_t i = 0; i < count; ++i) {
+                const std::string &text = response.candidates[i].text;
+                list->append(std::make_unique<ChimeCandidateWord>(
+                    fcitx::Text(text),
+                    [this, weakAlive, globalIndex = gridBase + i](
+                        fcitx::InputContext *context) {
+                        auto live = weakAlive.lock();
+                        if (!live || !*live || context == nullptr) {
+                            return;
+                        }
+                        selectCandidateGlobal(context, globalIndex);
+                    }));
+            }
+            const auto row = static_cast<int>(highlighted / kColumns);
+            const auto column = static_cast<int>(highlighted % kColumns);
+            list->setPage(row);
+            list->setCursorIndex(column);
+        } else {
+            const auto pageSize = static_cast<int>(count);
+            list->setPageSize(pageSize);
+            const bool vertical = response.candidate_layout == "vertical";
+            list->setLayoutHint(vertical ? fcitx::CandidateLayoutHint::Vertical
+                                         : fcitx::CandidateLayoutHint::Horizontal);
+            std::vector<std::string> labels;
+            labels.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                labels.push_back(std::to_string(i + 1));
+            }
+            list->setLabels(labels);
+            for (int i = 0; i < pageSize; ++i) {
+                const std::string &text = response.candidates[static_cast<std::size_t>(i)].text;
+                list->append(std::make_unique<ChimeCandidateWord>(
+                    fcitx::Text(text), [this, weakAlive, i](fcitx::InputContext *context) {
+                        auto live = weakAlive.lock();
+                        if (!live || !*live || context == nullptr) {
+                            return;
+                        }
+                        selectCandidate(context, static_cast<std::size_t>(i));
+                    }));
+            }
+            list->setPage(0);
+            list->setCursorIndex(static_cast<int>(highlighted));
         }
-        list->setPage(0);
-        const int highlighted = static_cast<int>(std::min<std::size_t>(
-            response.highlighted_index, response.candidates.size() - 1));
-        list->setCursorIndex(highlighted);
         panel.setCandidateList(std::move(list));
     }
 
@@ -449,11 +498,25 @@ void ChimeAddon::selectCandidate(fcitx::InputContext *ic, std::size_t page_relat
     applyResponse(ic, state, response, false);
 }
 
+void ChimeAddon::selectCandidateGlobal(fcitx::InputContext *ic, std::size_t global_index) {
+    auto *state = ensureState(ic);
+    if (!state || !state->session_ready || !bridge_) {
+        return;
+    }
+    const auto response = bridge_->selectCandidateGlobal(state->session_id, global_index);
+    if (!response.valid) {
+        FCITX_WARN() << "Chime: selectCandidateGlobal failed: " << bridge_->lastError();
+        return;
+    }
+    applyResponse(ic, state, response, false);
+}
+
 void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyEvent &keyEvent) {
     auto *ic = keyEvent.inputContext();
     if (!ic) {
         return;
     }
+    maybeReloadConfig();
     const bool secure = isSecureField(ic->capabilityFlags());
     if (bridge_) {
         // The engine's host-level secure flag is global; refresh it for the focused client on
@@ -526,9 +589,26 @@ void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyE
         states.test(fcitx::KeyState::Super);
     spec.secure_input = isSecureField(ic->capabilityFlags());
 
+    const bool plainTab = !states.test(fcitx::KeyState::Shift) &&
+                          !states.test(fcitx::KeyState::Ctrl) &&
+                          !states.test(fcitx::KeyState::Alt) &&
+                          !states.test(fcitx::KeyState::Super) &&
+                          (key.sym() == FcitxKey_Tab || rawKey.sym() == FcitxKey_Tab);
+    const bool wasComposing = !state->last_response.preedit_text.empty() ||
+                              !state->last_response.candidates.empty();
+
     const auto response = bridge_->processKey(state->session_id, spec);
     if (!response.valid) {
         FCITX_WARN() << "Chime: processKey failed: " << bridge_->lastError();
+        return;
+    }
+
+    if (plainTab && !wasComposing && response.handled &&
+        !response.committed_text.empty() && response.preedit_text.empty() &&
+        response.candidates.empty()) {
+        // Linux has no ghost preview yet; consume the engine's hidden suggestion but let the
+        // original Tab pass through to the application instead of silently inserting text.
+        FCITX_DEBUG() << "Chime: suppressed hidden Tab ghost completion";
         return;
     }
 
@@ -551,6 +631,7 @@ void ChimeAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
     if (!ic) {
         return;
     }
+    maybeReloadConfig();
     auto *state = ensureState(ic);
     if (!state) {
         return;
@@ -608,6 +689,56 @@ std::string ChimeAddon::subMode(const fcitx::InputMethodEntry & /*entry*/,
         return "英";
     }
     return "中";
+}
+
+void ChimeAddon::rememberConfigMtime() {
+    const std::string path = configFilePath();
+    if (path.empty()) {
+        config_mtime_known_ = false;
+        return;
+    }
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(path, ec);
+    if (ec) {
+        config_mtime_known_ = false;
+        return;
+    }
+    config_mtime_ = mtime;
+    config_mtime_known_ = true;
+}
+
+void ChimeAddon::maybeReloadConfig() {
+    if (!bridge_ || !bridge_->valid()) {
+        return;
+    }
+    const std::string path = configFilePath();
+    if (path.empty()) {
+        return;
+    }
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(path, ec);
+    if (ec) {
+        return;
+    }
+    if (!config_mtime_known_) {
+        config_mtime_ = mtime;
+        config_mtime_known_ = true;
+        return;
+    }
+    if (mtime == config_mtime_) {
+        return;
+    }
+    config_mtime_ = mtime;
+    bridge_->reloadAssets();
+    toggle_rule_ = bridge_->getConfigString("english_toggle_key", "both_shift");
+    instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
+        auto *state = ic ? ic->propertyFor(&state_factory_) : nullptr;
+        if (state && state->session_ready) {
+            state->modifier.setRule(toggle_rule_);
+        }
+        return true;
+    });
+    FCITX_INFO() << "Chime: reloaded config.toml";
 }
 
 void ChimeAddon::scheduleAsyncPoll() {

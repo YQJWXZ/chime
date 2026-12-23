@@ -182,12 +182,13 @@ The addon searches for `core.imedict` in this order: `$CHIME_RESOURCES_DIR`,
 | Delete / edit | `Backspace` |
 | Toggle English mode | Clean tap of **Left or Right Shift** (default `both_shift`); in English mode keys pass through to the app |
 | Toggle punctuation | `Ctrl + .` switches full-width Chinese punctuation on/off |
-| Ghost completion | `Tab` at idle accepts the engine's hidden next-clause suggestion when one exists (no ghost preview is drawn yet) |
+| Ghost completion | Not accepted on Linux yet: hidden idle `Tab` suggestions are suppressed so `Tab` always reaches the application (no ghost preview is drawn yet) |
 
 Configuration lives in `~/.config/chime/config.toml` and is shared with the engine (scheme, fuzzy
-Pinyin, Pangu spacing, candidate layout, paging shortcuts, `english_toggle_key`, etc.). Changes to
-`english_toggle_key` are read when the addon initializes, so restart Fcitx5 (`fcitx5-remote -r`)
-after editing it. On Linux there is no Fcitx settings panel for these options yet.
+Pinyin, Pangu spacing, candidate layout, paging shortcuts, `english_toggle_key`, etc.). The addon
+watches the file's modification time and hot-reloads `config.toml` (including
+`english_toggle_key`) on the next key press or input-method activation; no Fcitx restart is needed.
+On Linux there is no Fcitx settings panel for these options yet.
 
 ## Known limitations
 
@@ -195,13 +196,16 @@ after editing it. On Linux there is no Fcitx settings panel for these options ye
   The async rerank wake callback is wired to `chime_poll_async_rerank`, which is a safe no-op
   (`null`) when the Apple backend is absent. Voice dictation and rewrite are not exposed.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
-  grid toggle and Chime's macOS themes/font presets do not apply; candidates are shown with
-  Fcitx5's active theme.
-- **Ghost completion has no preview**: `Tab` still commits engine ghost suggestions, but the
-  macOS `⇥ 联想` badge is not rendered.
-- **`replace_prev_chars` depends on client support**: inline English auto-correct undo (and some
-  spell-correction replacements) call `InputContext::deleteSurroundingText`; if the client does not
-  advertise surrounding-text support, the replacement falls back to inserting without deleting.
+  grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
+  shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact
+  grid cell. It is not a simultaneous 5×5 window, and Chime's macOS themes/font presets do not
+  apply; candidates use Fcitx5's active theme.
+- **Ghost completion has no preview**: hidden idle `Tab` ghost commits are suppressed on Linux so
+  `Tab` always reaches the application; ghost suggestions will return once a preview UI exists.
+- **`replace_prev_chars` fallback is best-effort**: inline English auto-correct/undo uses
+  `InputContext::deleteSurroundingText` when the client advertises SurroundingText; otherwise it
+  synthesizes Backspace key events via `InputContext::forwardKey`. Clients that ignore forwarded
+  keys may still fail to replace the previous word.
 - **Surrounding context is best-effort**: synced through Fcitx5 when the client reports valid
   surrounding text; otherwise Chime tracks its own committed text.
 - **Config UI**: edit `~/.config/chime/config.toml` manually; there is no Chime settings window on
@@ -241,10 +245,11 @@ Then verify manually in a real desktop session (X11 and Wayland):
 - **`ldd /usr/lib/fcitx5/libchime-fcitx5.so` shows missing libraries**: install Fcitx5 dev/runtime
   packages for your distro and rebuild.
 - **Shift tap does not toggle**: another Fcitx5 hotkey/temporary-English rule may be consuming
-  Shift, or `english_toggle_key` in `config.toml` is set to `none`/another modifier. Restart
-  Fcitx5 after changing the setting.
-- **Candidate panel uses vertical list instead of grid**: expected in this milestone; Fcitx5's
-  standard candidate UI is used.
+  Shift, or `english_toggle_key` in `config.toml` is set to `none`/another modifier. The setting
+  is hot-reloaded on the next key press.
+- **Expanded grid shows only five candidates per page**: expected; Fcitx5's classic candidate UI
+  cannot draw a simultaneous 5×5 grid, so Chime pages one 5-candidate row at a time with labels
+  `1`–`5`.
 
 ## Troubleshooting builds
 
