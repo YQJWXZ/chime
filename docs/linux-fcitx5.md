@@ -122,8 +122,12 @@ Then rebuild and reinstall; CMake installs `dist/core.imedict` (when present) to
 ```bash
 make fcitx5-build
 sudo make fcitx5-install
-fcitx5-remote -r
+systemctl --user restart omarchy-fcitx5.service   # or exit and restart fcitx5
 ```
+
+> `fcitx5-remote -r` only reloads configuration; it does **not** unload/reload an updated
+> `libchime-fcitx5.so`. Restart the Fcitx5 process (or log out/in) after rebuilding/installing
+> the addon.
 
 The addon searches for `core.imedict` in this order: `$CHIME_RESOURCES_DIR`,
 `<CMAKE_INSTALL_PREFIX>/share/chime`, then `$XDG_DATA_HOME/chime` (default
@@ -149,10 +153,11 @@ The addon searches for `core.imedict` in this order: `$CHIME_RESOURCES_DIR`,
    `exec-once = fcitx5 -d` in Hyprland, or your compositor's autostart). Log out and back in, or
    export the variables in the current shell for testing.
 
-2. Restart Fcitx5 so it discovers the newly installed addon:
+2. Restart the Fcitx5 process so it discovers the newly installed addon:
 
    ```bash
-   fcitx5-remote -r
+   systemctl --user restart omarchy-fcitx5.service   # Omarchy
+   # Generic: fcitx5-remote -e && fcitx5 -d
    ```
 
 3. Open `fcitx5-configtool`, switch to the **Input Method** tab, search for **Chime 拼音**, and add
@@ -231,6 +236,7 @@ Then verify manually in a real desktop session (X11 and Wayland):
 | Paging | Type a long input, press `PageDown` / `PageUp` or arrows | Highlight/page moves through candidates, then commits correctly |
 | Raw commit / cancel | Compose and press `Enter`; compose and press `Escape` | `Enter` commits raw letters; `Escape` cancels composition |
 | English toggle | Tap Left Shift once, type `hello`, tap Left Shift again | First tap shows `En`/English status and `hello` goes directly to app; second returns to Chinese |
+| English auto-correct | In a non-terminal app, tap Shift to enter `英`, type `Teh` then `Space`; press `Backspace` once | `Teh ` becomes `The ` (toast `Teh → The`); immediate Backspace restores `Teh` (terminals are excluded by design) |
 | Punctuation | In Chinese mode press `.`; press `Ctrl + .`; press `.` again | First commits `。`; after toggle, `.` commits ASCII `.` |
 | Password field | Focus a password field (e.g. login prompt) | No candidates/preedit; keystrokes reach the field unchanged |
 | Context sync | Type `我有` then `100` with Pangu spacing enabled | Spacing behavior matches `chime_core` / macOS (when client provides surrounding text) |
@@ -239,9 +245,11 @@ Then verify manually in a real desktop session (X11 and Wayland):
 
 ### Troubleshooting
 
-- **Chime not listed after install**: confirm the library and config files exist under
-  `${FCITX_INSTALL_ADDONDIR}` and `${FCITX_INSTALL_PKGDATADIR}` (inspect `linux/fcitx5/build/install_manifest.txt`),
-  run `fcitx5-remote -r`, then check `fcitx5-diagnose` and Fcitx5 logs.
+- **Chime not listed after install / old behavior after updating**: confirm the library and
+  config files exist under `${FCITX_INSTALL_ADDONDIR}` and `${FCITX_INSTALL_PKGDATADIR` (inspect
+  `linux/fcitx5/build/install_manifest.txt`), restart the Fcitx5 **process**
+  (`systemctl --user restart omarchy-fcitx5.service` on Omarchy), then check `fcitx5-diagnose`
+  and Fcitx5 logs. `fcitx5-remote -r` only reloads config, not the addon library.
 - **`ldd /usr/lib/fcitx5/libchime-fcitx5.so` shows missing libraries**: install Fcitx5 dev/runtime
   packages for your distro and rebuild.
 - **Shift tap does not toggle**: another Fcitx5 hotkey/temporary-English rule may be consuming
