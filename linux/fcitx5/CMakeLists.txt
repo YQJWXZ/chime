@@ -42,6 +42,9 @@ target_link_libraries(chime-fcitx5 PRIVATE
     Fcitx5::Core
     chime_ffi)
 target_compile_options(chime-fcitx5 PRIVATE -Wall -Wextra)
+set(CHIME_DEFAULT_RESOURCES_DIR "${CMAKE_INSTALL_PREFIX}/share/chime")
+target_compile_definitions(chime-fcitx5 PRIVATE
+    CHIME_DEFAULT_RESOURCES_DIR="${CHIME_DEFAULT_RESOURCES_DIR}")
 set_target_properties(chime-fcitx5 PROPERTIES
     PREFIX "lib"
     OUTPUT_NAME "chime-fcitx5")
@@ -65,3 +68,8 @@ install(FILES data/chime.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")
 install(FILES data/chime-inputmethod.conf
         DESTINATION "${FCITX_INSTALL_PKGDATADIR}/inputmethod"
         RENAME chime.conf)
+# Optional full Chinese lexicon (see docs/linux-fcitx5.md). Without it the engine falls back to
+# the tiny built-in unit-test seed and candidate quality is poor.
+install(FILES "${CHIME_ROOT}/dist/core.imedict"
+        DESTINATION "share/chime"
+        OPTIONAL)

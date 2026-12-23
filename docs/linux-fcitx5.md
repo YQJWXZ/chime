@@ -95,6 +95,44 @@ make fcitx5-install # install prebuilt files (run fcitx5-build first; safe under
 make fcitx5-clean   # remove linux/fcitx5/build
 ```
 
+## Chinese dictionary (`core.imedict`)
+
+The engine needs the compiled full lexicon `core.imedict`. Without it the addon falls back to the
+tiny built-in unit-test seed (`crates/lexicon/data/unit_test_seed.yaml`, only a few dozen words), so
+most pinyin inputs produce unrelated single-character candidates.
+
+Build it locally:
+
+```bash
+make build-core-dict      # produces dist/core.imedict (uses uv + model/data tooling)
+```
+
+Or extract `core.imedict` from the official release app zip (the file is platform-independent):
+
+```bash
+mkdir -p dist
+curl -L --retry 5 -o /tmp/chime-app.zip \
+  "https://github.com/tyrchen/chime/releases/download/v$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')/Chime-app-v$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')-macos-arm64.zip"
+unzip -p /tmp/chime-app.zip Chime.app/Contents/Resources/core.imedict > dist/core.imedict
+```
+
+Then rebuild and reinstall; CMake installs `dist/core.imedict` (when present) to
+`<prefix>/share/chime/core.imedict`:
+
+```bash
+make fcitx5-build
+sudo make fcitx5-install
+fcitx5-remote -r
+```
+
+The addon searches for `core.imedict` in this order: `$CHIME_RESOURCES_DIR`,
+`<CMAKE_INSTALL_PREFIX>/share/chime`, then `$XDG_DATA_HOME/chime` (default
+`~/.local/share/chime`). Check the Fcitx5 log:
+
+- `Chime: using resources dir /usr/share/chime` — dictionary loaded.
+- `Chime: core.imedict not found ... using tiny built-in test lexicon` — install the dictionary
+  and restart Fcitx5.
+
 ## Enable and configure Fcitx5
 
 1. Make sure Fcitx5 is your active input method framework. Environment variables (put them in

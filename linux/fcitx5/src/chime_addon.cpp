@@ -18,11 +18,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -35,6 +38,45 @@ double monotonicNowSeconds() {
 
 bool isSecureField(const fcitx::CapabilityFlags &flags) {
     return flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
+}
+
+bool hasCoreDictionary(const std::string &dir) {
+    if (dir.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::path(dir) / "core.imedict", ec);
+}
+
+std::string defaultResourcesDir() {
+#ifdef CHIME_DEFAULT_RESOURCES_DIR
+    return CHIME_DEFAULT_RESOURCES_DIR;
+#else
+    return {};
+#endif
+}
+
+/// Locates a directory containing `core.imedict` for `chime_engine_new_default`.
+/// Order: `CHIME_RESOURCES_DIR`, the installed share dir, then the user XDG data dir.
+std::string findResourcesDir() {
+    if (const char *env = std::getenv("CHIME_RESOURCES_DIR"); env && hasCoreDictionary(env)) {
+        return env;
+    }
+    const std::string installed = defaultResourcesDir();
+    if (hasCoreDictionary(installed)) {
+        return installed;
+    }
+    const char *xdgData = std::getenv("XDG_DATA_HOME");
+    std::string userDir;
+    if (xdgData && *xdgData) {
+        userDir = std::string(xdgData) + "/chime";
+    } else if (const char *home = std::getenv("HOME"); home && *home) {
+        userDir = std::string(home) + "/.local/share/chime";
+    }
+    if (hasCoreDictionary(userDir)) {
+        return userDir;
+    }
+    return {};
 }
 
 /// Input method virtual key code mapping onto the macOS codes consumed by
@@ -166,7 +208,15 @@ private:
 } // namespace
 
 ChimeAddon::ChimeAddon(fcitx::Instance *instance)
-    : instance_(instance), bridge_(chime::ChimeBridge::createDefault()) {
+    : instance_(instance), bridge_(chime::ChimeBridge::createDefault(findResourcesDir())) {
+    const std::string resourcesDir = findResourcesDir();
+    if (resourcesDir.empty()) {
+        FCITX_WARN() << "Chime: core.imedict not found (install it to "
+                     << defaultResourcesDir()
+                     << " or set CHIME_RESOURCES_DIR); using tiny built-in test lexicon";
+    } else {
+        FCITX_INFO() << "Chime: using resources dir " << resourcesDir;
+    }
     if (bridge_ && bridge_->valid()) {
         toggle_rule_ = bridge_->getConfigString("english_toggle_key", "both_shift");
     } else {
@@ -329,6 +379,15 @@ void ChimeAddon::applyResponse(fcitx::InputContext *ic, ChimeICState *state,
         const bool vertical = response.grid_expanded || response.candidate_layout == "vertical";
         list->setLayoutHint(vertical ? fcitx::CandidateLayoutHint::Vertical
                                      : fcitx::CandidateLayoutHint::Horizontal);
+        // CommonCandidateList only pre-fills 10 labels; an expanded 5x5 grid has 25
+        // candidates, so provide a label for every slot or Fcitx5 aborts on label(10+).
+        std::vector<std::string> labels;
+        labels.reserve(response.candidates.size());
+        for (std::size_t i = 0; i < response.candidates.size(); ++i) {
+            const std::size_t number = response.grid_expanded ? (i % 5) + 1 : i + 1;
+            labels.push_back(std::to_string(number));
+        }
+        list->setLabels(labels);
         std::weak_ptr<bool> weakAlive = alive_;
         for (int i = 0; i < pageSize; ++i) {
             const std::string &text = response.candidates[static_cast<std::size_t>(i)].text;
