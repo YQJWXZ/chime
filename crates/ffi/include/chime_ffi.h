@@ -14,6 +14,7 @@ typedef struct ChimeVoiceHandle ChimeVoiceHandle;
 typedef struct ChimeInProcessVoiceHandle ChimeInProcessVoiceHandle;
 
 ChimeEngineHandle *chime_engine_new(void);
+ChimeEngineHandle *chime_engine_new_default(const char *bundle_resources_dir);
 ChimeEngineHandle *chime_engine_new_with_dirs(
     const char *app_support_dir,
     const char *bundle_resources_dir

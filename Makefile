@@ -52,7 +52,7 @@ else \
 fi
 endef
 
-.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask clean
+.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask fcitx5-build fcitx5-test fcitx5-install fcitx5-clean clean
 
 build:
 	@cargo build --workspace --all-targets
@@ -504,6 +504,24 @@ paper-arxiv: paper
 	@rm -f paper/_export_fig1.typ paper/_export_fig2.typ paper/_export_fig3.typ paper/_export_fig4.typ paper/_export_fig5.typ
 	@cd paper/arxiv && COPYFILE_DISABLE=1 tar -czf chime-arxiv-source.tar.gz 00README.json main.tex main.bbl fig1_architecture.pdf fig2_scaling.pdf fig3_qat_heads.pdf fig4_evolution.pdf fig5_voice_deliver.pdf
 	@echo "Packaged paper/arxiv/chime-arxiv-source.tar.gz"
+
+FCITX5_PREFIX ?= /usr
+
+fcitx5-build:
+	@cmake -S linux/fcitx5 -B "$(CURDIR)/linux/fcitx5/build" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX="$(FCITX5_PREFIX)" \
+		-DCHIME_FFI_TARGET_DIR="$(CARGO_TARGET_DIR)"
+	@cmake --build "$(CURDIR)/linux/fcitx5/build" --parallel
+
+fcitx5-test: fcitx5-build
+	@ctest --test-dir "$(CURDIR)/linux/fcitx5/build" --output-on-failure
+
+fcitx5-install: fcitx5-build
+	@cmake --install "$(CURDIR)/linux/fcitx5/build"
+
+fcitx5-clean:
+	@rm -rf "$(CURDIR)/linux/fcitx5/build"
 
 homebrew-cask:
 	@python3 tools/generate_homebrew_cask.py

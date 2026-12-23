@@ -112,6 +112,26 @@ pub extern "C" fn chime_engine_new() -> *mut ChimeEngineHandle {
     })
 }
 
+/// Allocates a persistent [`ChimeEngineHandle`] using the platform's default Chime directories
+/// (`ChimePaths::resolve()`: `~/Library/Application Support/Chime` on Apple platforms, or XDG
+/// config/data/cache/runtime directories on Linux). `bundle_resources_dir` may carry an optional
+/// `core.imedict` resource directory.
+///
+/// # Safety
+///
+/// `bundle_resources_dir` must be either null or a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chime_engine_new_default(
+    bundle_resources_dir: *const c_char,
+) -> *mut ChimeEngineHandle {
+    ffi_guard(std::ptr::null_mut(), || {
+        // SAFETY: Validated by `opt_cstr_to_path` precondition.
+        let res = unsafe { opt_cstr_to_path(bundle_resources_dir) };
+        let inner = ChimeEngine::with_default_paths(res.as_deref()).unwrap_or_default();
+        Box::into_raw(Box::new(ChimeEngineHandle { inner }))
+    })
+}
+
 /// Allocates a persistent [`ChimeEngineHandle`] backed by `app_support_dir` (`config.toml`,
 /// `user_store.db`, `dicts/`, `neural/`) and optional `bundle_resources_dir/core.imedict`.
 ///
@@ -138,8 +158,8 @@ pub unsafe extern "C" fn chime_engine_new_with_dirs(
     })
 }
 
-/// Frees a [`ChimeEngineHandle`] previously created by [`chime_engine_new`] or
-/// [`chime_engine_new_with_dirs`].
+/// Frees a [`ChimeEngineHandle`] previously created by [`chime_engine_new`],
+/// [`chime_engine_new_default`], or [`chime_engine_new_with_dirs`].
 ///
 /// # Safety
 ///

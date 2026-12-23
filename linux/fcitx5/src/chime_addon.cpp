@@ -1,0 +1,586 @@
+#include "chime_addon.hpp"
+
+#include <fcitx-utils/capabilityflags.h>
+#include <fcitx-utils/key.h>
+#include <fcitx-utils/keysym.h>
+#include <fcitx-utils/log.h>
+#include <fcitx/addonfactory.h>
+#include <fcitx/addonmanager.h>
+#include <fcitx/candidatelist.h>
+#include <fcitx/event.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/inputmethodentry.h>
+#include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
+#include <fcitx/text.h>
+#include <fcitx/userinterface.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace {
+
+using chime::ChimeICState;
+
+double monotonicNowSeconds() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+bool isSecureField(const fcitx::CapabilityFlags &flags) {
+    return flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
+}
+
+/// Input method virtual key code mapping onto the macOS codes consumed by
+/// `chime_core::VirtualKey::from_code`.
+std::uint16_t specialKeyCode(fcitx::KeySym sym) {
+    switch (sym) {
+    case FcitxKey_BackSpace:
+    case FcitxKey_Delete:
+        return 0x33;
+    case FcitxKey_Return:
+    case FcitxKey_KP_Enter:
+        return 0x24;
+    case FcitxKey_Tab:
+        return 0x30;
+    case FcitxKey_Escape:
+        return 0x35;
+    case FcitxKey_Prior:
+        return 0x74;
+    case FcitxKey_Next:
+        return 0x79;
+    case FcitxKey_Left:
+        return 0x7B;
+    case FcitxKey_Right:
+        return 0x7C;
+    case FcitxKey_Down:
+        return 0x7D;
+    case FcitxKey_Up:
+        return 0x7E;
+    default:
+        return 0;
+    }
+}
+
+struct MappedKey {
+    std::uint8_t ascii = 0;
+    std::uint16_t key_code = 0;
+};
+
+bool mapKey(const fcitx::Key &key, const fcitx::Key &rawKey, fcitx::KeyStates states,
+            MappedKey *out) {
+    const fcitx::KeySym sym = key.sym();
+    const fcitx::KeySym rawSym = rawKey.sym();
+
+    if (sym == FcitxKey_space || rawSym == FcitxKey_space) {
+        out->ascii = ' ';
+        out->key_code = 0x31;
+        return true;
+    }
+
+    std::uint16_t code = specialKeyCode(sym);
+    if (code == 0) {
+        code = specialKeyCode(rawSym);
+    }
+    if (code != 0) {
+        out->ascii = 0;
+        out->key_code = code;
+        return true;
+    }
+
+    std::uint32_t unicode = fcitx::Key::keySymToUnicode(sym);
+    if (unicode == 0) {
+        unicode = fcitx::Key::keySymToUnicode(rawSym);
+    }
+    if (unicode == 0) {
+        if (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9) {
+            unicode = static_cast<std::uint32_t>('0' + (sym - FcitxKey_KP_0));
+        } else if (rawSym >= FcitxKey_KP_0 && rawSym <= FcitxKey_KP_9) {
+            unicode = static_cast<std::uint32_t>('0' + (rawSym - FcitxKey_KP_0));
+        }
+    }
+    if (unicode >= 0x20 && unicode <= 0x7E) {
+        auto ascii = static_cast<std::uint8_t>(unicode);
+        // Match macOS `characters` bytes: Shift + letter yields the uppercase ASCII byte.
+        if (states.test(fcitx::KeyState::Shift) && ascii >= 'a' && ascii <= 'z') {
+            ascii = static_cast<std::uint8_t>(ascii - 32);
+        }
+        out->ascii = ascii;
+        out->key_code = 0;
+        return true;
+    }
+    return false;
+}
+
+std::optional<chime::ModifierKey> modifierKey(const fcitx::Key &key, const fcitx::Key &rawKey) {
+    const fcitx::KeySym sym = key.sym();
+    const fcitx::KeySym rawSym = rawKey.sym();
+    auto classify = [](fcitx::KeySym value) -> std::optional<chime::ModifierKey> {
+        switch (value) {
+        case FcitxKey_Shift_L:
+            return chime::ModifierKey::ShiftLeft;
+        case FcitxKey_Shift_R:
+            return chime::ModifierKey::ShiftRight;
+        case FcitxKey_Control_L:
+            return chime::ModifierKey::ControlLeft;
+        case FcitxKey_Control_R:
+            return chime::ModifierKey::ControlRight;
+        case FcitxKey_Caps_Lock:
+            return chime::ModifierKey::CapsLock;
+        default:
+            return std::nullopt;
+        }
+    };
+    if (auto result = classify(sym)) {
+        return result;
+    }
+    return classify(rawSym);
+}
+
+bool isPeriodKey(const fcitx::Key &key, const fcitx::Key &rawKey) {
+    return key.sym() == FcitxKey_period || rawKey.sym() == FcitxKey_period;
+}
+
+/// Candidate word whose click/keyboard selection calls back into `ChimeAddon`.
+class ChimeCandidateWord final : public fcitx::CandidateWord {
+public:
+    ChimeCandidateWord(fcitx::Text text, std::function<void(fcitx::InputContext *)> onSelect)
+        : fcitx::CandidateWord(std::move(text)), on_select_(std::move(onSelect)) {}
+
+    void select(fcitx::InputContext *inputContext) const override {
+        if (on_select_) {
+            on_select_(inputContext);
+        }
+    }
+
+private:
+    std::function<void(fcitx::InputContext *)> on_select_;
+};
+
+} // namespace
+
+ChimeAddon::ChimeAddon(fcitx::Instance *instance)
+    : instance_(instance), bridge_(chime::ChimeBridge::createDefault()) {
+    if (bridge_ && bridge_->valid()) {
+        toggle_rule_ = bridge_->getConfigString("english_toggle_key", "both_shift");
+    } else {
+        FCITX_WARN() << "Chime: failed to initialize chime engine";
+    }
+
+    instance_->inputContextManager().registerProperty("chime", &state_factory_);
+
+    const std::weak_ptr<bool> weakAlive = alive_;
+    if (bridge_ && bridge_->valid()) {
+        bridge_->registerWakeCallback([this, weakAlive]() {
+            auto live = weakAlive.lock();
+            if (!live || !*live || instance_ == nullptr) {
+                return;
+            }
+            instance_->eventDispatcher().schedule([this, weakAlive]() {
+                auto scheduledLive = weakAlive.lock();
+                if (!scheduledLive || !*scheduledLive) {
+                    return;
+                }
+                pollAsyncForAllContexts();
+            });
+        });
+    }
+
+    destroyed_watcher_ = instance_->watchEvent(
+        fcitx::EventType::InputContextDestroyed, fcitx::EventWatcherPhase::Default,
+        [this](fcitx::Event &event) {
+            auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
+            if (ic) {
+                destroySessionForContext(ic);
+            }
+        });
+
+    capability_watcher_ = instance_->watchEvent(
+        fcitx::EventType::InputContextCapabilityChanged, fcitx::EventWatcherPhase::Default,
+        [this](fcitx::Event &event) {
+            auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
+            if (!ic || !bridge_) {
+                return;
+            }
+            auto *state = static_cast<ChimeICState *>(ic->property("chime"));
+            if (state && state->session_ready) {
+                bridge_->setSecureInput(isSecureField(ic->capabilityFlags()));
+                syncContextFromIC(ic, state);
+            }
+        });
+}
+
+ChimeAddon::~ChimeAddon() {
+    *alive_ = false;
+    destroyed_watcher_.reset();
+    capability_watcher_.reset();
+    if (bridge_) {
+        bridge_->registerWakeCallback(nullptr);
+    }
+    bridge_.reset();
+}
+
+ChimeICState *ChimeAddon::ensureState(fcitx::InputContext *ic) {
+    if (!ic) {
+        return nullptr;
+    }
+    auto *state = ic->propertyFor(&state_factory_);
+    if (!state || state->session_ready || !bridge_ || !bridge_->valid()) {
+        return state;
+    }
+    const std::string program = ic->program().empty() ? std::string("unknown") : ic->program();
+    const std::uint64_t sessionId = bridge_->createSession(program);
+    if (sessionId == 0) {
+        FCITX_WARN() << "Chime: chime_session_create failed: " << bridge_->lastError();
+        return state;
+    }
+    state->session_id = sessionId;
+    state->session_ready = true;
+    state->modifier.setRule(toggle_rule_);
+    syncContextFromIC(ic, state);
+    bridge_->setSecureInput(isSecureField(ic->capabilityFlags()));
+    return state;
+}
+
+void ChimeAddon::destroySessionForContext(fcitx::InputContext *ic) {
+    if (!ic || !bridge_) {
+        return;
+    }
+    auto *state = static_cast<ChimeICState *>(ic->property("chime"));
+    if (state && state->session_ready) {
+        bridge_->destroySession(state->session_id);
+        state->session_ready = false;
+        state->session_id = 0;
+    }
+}
+
+void ChimeAddon::syncContextFromIC(fcitx::InputContext *ic, ChimeICState *state) {
+    if (!ic || !state || !state->session_ready || !bridge_) {
+        return;
+    }
+    const auto &surrounding = ic->surroundingText();
+    if (!surrounding.isValid()) {
+        return;
+    }
+    bridge_->syncContextFromSurrounding(state->session_id, surrounding.text(), surrounding.cursor());
+}
+
+void ChimeAddon::clearPanel(fcitx::InputContext *ic) {
+    if (!ic) {
+        return;
+    }
+    auto &panel = ic->inputPanel();
+    panel.reset();
+    auto *state = static_cast<ChimeICState *>(ic->property("chime"));
+    if (state && state->client_preedit_shown) {
+        panel.setClientPreedit(fcitx::Text());
+        ic->updatePreedit();
+        state->client_preedit_shown = false;
+    }
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+}
+
+void ChimeAddon::applyResponse(fcitx::InputContext *ic, ChimeICState *state,
+                               const chime::EngineResponse &response, bool announce) {
+    if (!ic || !state) {
+        return;
+    }
+    state->last_response = response;
+
+    if (!response.committed_text.empty()) {
+        if (response.replace_prev_chars > 0 &&
+            ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
+            ic->deleteSurroundingText(-static_cast<int>(response.replace_prev_chars),
+                                      static_cast<unsigned int>(response.replace_prev_chars));
+        }
+        ic->commitString(response.committed_text);
+    }
+
+    auto &panel = ic->inputPanel();
+    panel.reset();
+
+    fcitx::Text preedit;
+    if (!response.preedit_text.empty()) {
+        preedit = fcitx::Text(response.preedit_text);
+        preedit.setCursor(static_cast<int>(response.preedit_text.size()));
+        panel.setPreedit(preedit);
+    }
+
+    if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
+        panel.setClientPreedit(preedit);
+        ic->updatePreedit();
+        state->client_preedit_shown = !response.preedit_text.empty();
+    } else if (state->client_preedit_shown) {
+        panel.setClientPreedit(fcitx::Text());
+        ic->updatePreedit();
+        state->client_preedit_shown = false;
+    }
+
+    if (!response.candidates.empty()) {
+        auto list = std::make_unique<fcitx::CommonCandidateList>();
+        const auto pageSize = static_cast<int>(response.candidates.size());
+        list->setPageSize(pageSize);
+        const bool vertical = response.grid_expanded || response.candidate_layout == "vertical";
+        list->setLayoutHint(vertical ? fcitx::CandidateLayoutHint::Vertical
+                                     : fcitx::CandidateLayoutHint::Horizontal);
+        std::weak_ptr<bool> weakAlive = alive_;
+        for (int i = 0; i < pageSize; ++i) {
+            const std::string &text = response.candidates[static_cast<std::size_t>(i)].text;
+            list->append(std::make_unique<ChimeCandidateWord>(
+                fcitx::Text(text), [this, weakAlive, i](fcitx::InputContext *context) {
+                    auto live = weakAlive.lock();
+                    if (!live || !*live || context == nullptr) {
+                        return;
+                    }
+                    selectCandidate(context, static_cast<std::size_t>(i));
+                }));
+        }
+        list->setPage(0);
+        const int highlighted = static_cast<int>(std::min<std::size_t>(
+            response.highlighted_index, response.candidates.size() - 1));
+        list->setCursorIndex(highlighted);
+        panel.setCandidateList(std::move(list));
+    }
+
+    if (!response.toast_override.empty()) {
+        instance_->showCustomInputMethodInformation(ic, response.toast_override);
+    } else if (announce && response.show_status_toast) {
+        instance_->showInputMethodInformation(ic);
+    }
+
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+}
+
+void ChimeAddon::toggleEnglish(fcitx::InputContext *ic, ChimeICState *state) {
+    if (!ic || !state || !state->session_ready || !bridge_) {
+        return;
+    }
+    const auto response = bridge_->toggleEnglish(state->session_id);
+    if (!response.valid) {
+        FCITX_WARN() << "Chime: toggleEnglish failed: " << bridge_->lastError();
+        return;
+    }
+    applyResponse(ic, state, response, true);
+}
+
+void ChimeAddon::selectCandidate(fcitx::InputContext *ic, std::size_t page_relative_index) {
+    auto *state = ensureState(ic);
+    if (!state || !state->session_ready || !bridge_) {
+        return;
+    }
+    const auto response = bridge_->selectCandidate(state->session_id, page_relative_index);
+    if (!response.valid) {
+        FCITX_WARN() << "Chime: selectCandidate failed: " << bridge_->lastError();
+        return;
+    }
+    applyResponse(ic, state, response, false);
+}
+
+void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyEvent &keyEvent) {
+    auto *ic = keyEvent.inputContext();
+    if (!ic) {
+        return;
+    }
+    const fcitx::Key key = keyEvent.key();
+    const fcitx::Key rawKey = keyEvent.rawKey();
+    const fcitx::KeyStates states = key.states();
+
+    if (const auto modifier = modifierKey(key, rawKey)) {
+        if (!keyEvent.isRelease() && states.test(fcitx::KeyState::Repeat)) {
+            return;
+        }
+        auto *state = ensureState(ic);
+        if (!state) {
+            return;
+        }
+        chime::ModifierEvent modifierEvent;
+        modifierEvent.pressed = !keyEvent.isRelease();
+        modifierEvent.shift_down = states.test(fcitx::KeyState::Shift);
+        modifierEvent.control_down = states.test(fcitx::KeyState::Ctrl);
+        modifierEvent.alt_or_super_down =
+            states.test(fcitx::KeyState::Alt) || states.test(fcitx::KeyState::Super);
+        modifierEvent.uptime_seconds = monotonicNowSeconds();
+        if (state->modifier.process(*modifier, modifierEvent)) {
+            toggleEnglish(ic, state);
+        }
+        // Never consume modifier events; let Fcitx forward them to the client normally.
+        return;
+    }
+
+    if (keyEvent.isRelease()) {
+        return;
+    }
+    if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Disable)) {
+        return;
+    }
+
+    auto *state = ensureState(ic);
+    if (!state || !state->session_ready || !bridge_) {
+        return;
+    }
+
+    syncContextFromIC(ic, state);
+    state->modifier.noteNonModifierActivity();
+
+    // Ctrl + . toggles Chinese/ASCII punctuation (Swift `isControlPeriod` parity).
+    if (states.test(fcitx::KeyState::Ctrl) && !states.test(fcitx::KeyState::Alt) &&
+        !states.test(fcitx::KeyState::Super) && isPeriodKey(key, rawKey)) {
+        const auto response = bridge_->togglePunctuation(state->session_id);
+        if (response.valid) {
+            applyResponse(ic, state, response, true);
+            keyEvent.filterAndAccept();
+        }
+        return;
+    }
+
+    MappedKey mapped;
+    if (!mapKey(key, rawKey, states, &mapped)) {
+        return;
+    }
+
+    chime::KeySpec spec;
+    spec.ascii = mapped.ascii;
+    spec.key_code = mapped.key_code;
+    spec.shift = states.test(fcitx::KeyState::Shift);
+    spec.has_command_or_ctrl =
+        states.test(fcitx::KeyState::Ctrl) || states.test(fcitx::KeyState::Alt) ||
+        states.test(fcitx::KeyState::Super);
+    spec.secure_input = isSecureField(ic->capabilityFlags());
+
+    const auto response = bridge_->processKey(state->session_id, spec);
+    if (!response.valid) {
+        FCITX_WARN() << "Chime: processKey failed: " << bridge_->lastError();
+        return;
+    }
+
+    const bool visible = response.handled || !response.committed_text.empty() ||
+                         !response.preedit_text.empty() || !response.candidates.empty();
+    if (visible) {
+        applyResponse(ic, state, response, false);
+    }
+    if (response.handled) {
+        keyEvent.filterAndAccept();
+    }
+    if (bridge_->hasPendingAsyncWork(state->session_id)) {
+        scheduleAsyncPoll();
+    }
+}
+
+void ChimeAddon::activate(const fcitx::InputMethodEntry & /*entry*/,
+                          fcitx::InputContextEvent &event) {
+    auto *ic = event.inputContext();
+    if (!ic) {
+        return;
+    }
+    auto *state = ensureState(ic);
+    if (!state) {
+        return;
+    }
+    if (state->session_ready && bridge_) {
+        bridge_->resetSession(state->session_id);
+    }
+    state->modifier.reset();
+    state->last_response = {};
+    syncContextFromIC(ic, state);
+    if (bridge_ && state->session_ready) {
+        bridge_->setSecureInput(isSecureField(ic->capabilityFlags()));
+    }
+    clearPanel(ic);
+}
+
+void ChimeAddon::deactivate(const fcitx::InputMethodEntry & /*entry*/,
+                            fcitx::InputContextEvent &event) {
+    auto *ic = event.inputContext();
+    if (!ic) {
+        return;
+    }
+    auto *state = ensureState(ic);
+    if (state && state->session_ready && bridge_) {
+        bridge_->resetSession(state->session_id);
+    }
+    if (state) {
+        state->modifier.reset();
+        state->last_response = {};
+    }
+    clearPanel(ic);
+}
+
+void ChimeAddon::reset(const fcitx::InputMethodEntry & /*entry*/,
+                       fcitx::InputContextEvent &event) {
+    auto *ic = event.inputContext();
+    if (!ic) {
+        return;
+    }
+    auto *state = ensureState(ic);
+    if (state && state->session_ready && bridge_) {
+        bridge_->resetSession(state->session_id);
+    }
+    if (state) {
+        state->modifier.reset();
+        state->last_response = {};
+    }
+    clearPanel(ic);
+}
+
+std::string ChimeAddon::subMode(const fcitx::InputMethodEntry & /*entry*/,
+                                fcitx::InputContext &inputContext) {
+    auto *state = inputContext.propertyFor(&state_factory_);
+    if (state && state->session_ready && state->last_response.inline_english_mode) {
+        return "英";
+    }
+    return "中";
+}
+
+void ChimeAddon::scheduleAsyncPoll() {
+    if (!instance_ || !bridge_) {
+        return;
+    }
+    std::weak_ptr<bool> weakAlive = alive_;
+    instance_->eventDispatcher().schedule([this, weakAlive]() {
+        auto live = weakAlive.lock();
+        if (!live || !*live) {
+            return;
+        }
+        pollAsyncForAllContexts();
+    });
+}
+
+void ChimeAddon::pollAsyncForAllContexts() {
+    if (!instance_ || !bridge_) {
+        return;
+    }
+    instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
+        if (!ic || !ic->hasFocus()) {
+            return true;
+        }
+        auto *state = ic->propertyFor(&state_factory_);
+        if (!state || !state->session_ready) {
+            return true;
+        }
+        if (!bridge_->hasPendingAsyncWork(state->session_id)) {
+            return true;
+        }
+        const auto response = bridge_->pollAsyncRerank(state->session_id);
+        if (response.valid &&
+            (response.handled || !response.committed_text.empty() ||
+             !response.preedit_text.empty() || !response.candidates.empty())) {
+            applyResponse(ic, state, response, false);
+        }
+        return true;
+    });
+}
+
+class ChimeAddonFactory final : public fcitx::AddonFactory {
+public:
+    fcitx::AddonInstance *create(fcitx::AddonManager *manager) override {
+        return new ChimeAddon(manager->instance());
+    }
+};
+
+FCITX_ADDON_FACTORY(ChimeAddonFactory);

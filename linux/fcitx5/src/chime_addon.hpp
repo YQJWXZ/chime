@@ -1,0 +1,75 @@
+#pragma once
+
+#include "chime_bridge.hpp"
+
+#include <fcitx-utils/trackableobject.h>
+#include <fcitx/addoninstance.h>
+#include <fcitx/inputcontextproperty.h>
+#include <fcitx/inputmethodengine.h>
+#include <fcitx/instance.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace fcitx {
+class InputContext;
+class InputContextEvent;
+class InputMethodEntry;
+class KeyEvent;
+} // namespace fcitx
+
+namespace chime {
+
+/// Per-InputContext state held inside a Fcitx5 `InputContextProperty`.
+struct ChimeICState : fcitx::InputContextProperty {
+    std::uint64_t session_id = 0;
+    bool session_ready = false;
+    bool client_preedit_shown = false;
+    ModifierTapState modifier;
+    EngineResponse last_response;
+};
+
+} // namespace chime
+
+/// Fcitx5 input method addon backed by the platform-neutral `chime-ffi` C ABI.
+class ChimeAddon final : public fcitx::InputMethodEngineV2 {
+public:
+    explicit ChimeAddon(fcitx::Instance *instance);
+    ~ChimeAddon() override;
+
+    ChimeAddon(const ChimeAddon &) = delete;
+    ChimeAddon &operator=(const ChimeAddon &) = delete;
+
+    void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &keyEvent) override;
+    void activate(const fcitx::InputMethodEntry &entry,
+                  fcitx::InputContextEvent &event) override;
+    void deactivate(const fcitx::InputMethodEntry &entry,
+                    fcitx::InputContextEvent &event) override;
+    void reset(const fcitx::InputMethodEntry &entry,
+               fcitx::InputContextEvent &event) override;
+    std::string subMode(const fcitx::InputMethodEntry &entry,
+                        fcitx::InputContext &inputContext) override;
+
+    /// Called by candidate words when the user clicks a candidate.
+    void selectCandidate(fcitx::InputContext *inputContext, std::size_t page_relative_index);
+
+private:
+    chime::ChimeICState *ensureState(fcitx::InputContext *ic);
+    void destroySessionForContext(fcitx::InputContext *ic);
+    void syncContextFromIC(fcitx::InputContext *ic, chime::ChimeICState *state);
+    void applyResponse(fcitx::InputContext *ic, chime::ChimeICState *state,
+                       const chime::EngineResponse &response, bool announce);
+    void clearPanel(fcitx::InputContext *ic);
+    void toggleEnglish(fcitx::InputContext *ic, chime::ChimeICState *state);
+    void pollAsyncForAllContexts();
+    void scheduleAsyncPoll();
+
+    fcitx::Instance *instance_ = nullptr;
+    std::unique_ptr<chime::ChimeBridge> bridge_;
+    std::string toggle_rule_ = "both_shift";
+    fcitx::SimpleInputContextPropertyFactory<chime::ChimeICState> state_factory_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> destroyed_watcher_;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> capability_watcher_;
+};
