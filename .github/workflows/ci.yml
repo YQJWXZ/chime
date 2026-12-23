@@ -78,7 +78,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake g++ pkg-config \
+            cmake g++ pkg-config jq \
             libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev \
             fcitx5 fcitx5-modules fcitx5-chinese-addons \
             dbus python3-gi gir1.2-glib-2.0 unzip curl ca-certificates
@@ -110,7 +110,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake g++ pkg-config \
+            cmake g++ pkg-config jq \
             libibus-1.0-dev ibus gir1.2-ibus-1.0 dconf-service \
             dbus python3-gi gir1.2-glib-2.0 unzip curl ca-certificates
 

@@ -29,7 +29,10 @@ VOICE_EDIT_TAGGER_ZIP := chime-voice-edit-tagger-v$(VOICE_EDIT_TAGGER_VERSION).z
 REWRITE_LORA_VERSION ?= 0.40.0
 REWRITE_LORA_ZIP := chime-rewrite-lora-qwen3-1.7b-r16-v16.zip
 APP_LITE_BUNDLE := $(DIST_DIR)/lite/Chime.app
-CARGO_TARGET_DIR := $(shell cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
+CARGO_TARGET_DIR := $(shell cargo metadata --format-version 1 --no-deps 2>/dev/null | jq -r .target_directory 2>/dev/null)
+ifeq ($(strip $(CARGO_TARGET_DIR)),)
+CARGO_TARGET_DIR := $(CURDIR)/target
+endif
 JIEBA_DICT := $(shell ls -1 $(HOME)/.cargo/registry/src/*/jieba-rs-*/src/data/dict.txt 2>/dev/null | tail -n 1)
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 APP_SIGN_IDENTITY ?= $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)

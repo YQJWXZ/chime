@@ -139,6 +139,12 @@ void logInfo(const std::string &message) {
     g_message("Chime IBus: %s", message.c_str());
 }
 
+// Added in IBus 1.5.34; distros such as Ubuntu 24.04 ship IBus 1.5.29. The hint value is
+// stable across the 1.5 series.
+#ifndef IBUS_INPUT_HINT_HIDDEN_TEXT
+#define IBUS_INPUT_HINT_HIDDEN_TEXT (1U << 12)
+#endif
+
 bool isSecureContent(guint purpose, guint hints) {
     return purpose == IBUS_INPUT_PURPOSE_PASSWORD || purpose == IBUS_INPUT_PURPOSE_PIN ||
            (hints & IBUS_INPUT_HINT_HIDDEN_TEXT) != 0U;

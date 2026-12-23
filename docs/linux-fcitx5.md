@@ -32,7 +32,7 @@ Requirements:
 
 - Rust toolchain matching `rust-toolchain.toml` (install via [rustup](https://rustup.rs/) if your
   distro's `cargo` is older)
-- CMake >= 3.20, a C++20 compiler, `pkg-config`
+- CMake >= 3.20, a C++20 compiler, `pkg-config`, `jq`
 - Fcitx5 5.1.7+ development headers/libraries (for example Ubuntu 24.04 or newer) (`Fcitx5Core`, `Fcitx5Config`, `Fcitx5Utils`)
 
 The build links the `chime-ffi` **static** library built with
@@ -43,7 +43,7 @@ Linux; `neural-cpu` enables the portable pure-Rust CPU reranker). Pass
 ### Arch Linux
 
 ```bash
-sudo pacman -S --needed base-devel cmake pkgconf fcitx5 fcitx5-chinese-addons \
+sudo pacman -S --needed base-devel cmake pkgconf jq fcitx5 fcitx5-chinese-addons \
   fcitx5-gtk fcitx5-qt fcitx5-configtool rust
 # If the distro Rust is older than rust-toolchain.toml, install rustup and use `rustup toolchain install`
 
@@ -66,7 +66,7 @@ sudo make fcitx5-install  # installs prebuilt files (no build/rustup under sudo)
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake pkg-config \
+sudo apt install build-essential cmake pkg-config jq \
   fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
   fcitx5-frontend-qt5 fcitx5-configtool \
   libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev

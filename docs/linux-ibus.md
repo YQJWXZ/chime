@@ -29,7 +29,7 @@ The engine loads `core.imedict` from `$CHIME_RESOURCES_DIR`, `<prefix>/share/chi
 Requirements:
 
 - Rust toolchain matching `rust-toolchain.toml`
-- CMake >= 3.20, a C++20 compiler, `pkg-config`
+- CMake >= 3.20, a C++20 compiler, `pkg-config`, `jq`
 - IBus development files (`ibus-1.0.pc`, headers, `libibus-1.0`)
 - For headless E2E: `ibus` daemon, `dbus-run-session`, `python3-gi` with the IBus GIR typelib
   (`gir1.2-ibus-1.0` on Debian/Ubuntu)
@@ -41,7 +41,7 @@ The build links `chime-ffi` as a static library built with
 ### Arch Linux
 
 ```bash
-sudo pacman -S --needed base-devel cmake pkgconf ibus libibus \
+sudo pacman -S --needed base-devel cmake pkgconf jq ibus libibus \
   rust dbus python-gobject
 # If the distro Rust is older than rust-toolchain.toml, install rustup instead.
 
@@ -55,7 +55,7 @@ sudo make ibus-install
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake pkg-config \
+sudo apt install build-essential cmake pkg-config jq \
   libibus-1.0-dev ibus gir1.2-ibus-1.0 \
   dbus python3-gi gir1.2-glib-2.0
 # Install Rust with rustup (matching rust-toolchain.toml).
