@@ -46,11 +46,18 @@ sudo pacman -S --needed base-devel cmake pkgconf fcitx5 fcitx5-chinese-addons \
 
 # From the repository root:
 make fcitx5-test          # builds libchime_ffi.a, addon, and runs headless bridge tests
-sudo make fcitx5-install  # installs:
+sudo make fcitx5-install  # installs prebuilt files (no build/rustup under sudo):
                           #   /usr/lib/fcitx5/libchime-fcitx5.so
                           #   /usr/share/fcitx5/addon/chime.conf
                           #   /usr/share/fcitx5/inputmethod/chime.conf
 ```
+
+> Never run `make fcitx5-build` or `make fcitx5-test` under `sudo`: root's `$HOME` points to
+> `/root`, so `rustup` may install the toolchain pinned in `rust-toolchain.toml` again and `cargo`
+> will use a separate cache, recompiling the workspace. Build as your normal user, then run
+> `sudo make fcitx5-install` (or `sudo cmake --install linux/fcitx5/build`). If a previous `sudo`
+> build left root-owned files, fix them with:
+> `sudo chown -R "$USER:$USER" target linux/fcitx5/build`.
 
 ### Ubuntu / Debian
 
@@ -84,7 +91,7 @@ Useful Make targets:
 ```bash
 make fcitx5-build   # configure + build addon and tests
 make fcitx5-test    # build + run ctest
-make fcitx5-install # install into Fcitx5's system directories
+make fcitx5-install # install prebuilt files (run fcitx5-build first; safe under sudo)
 make fcitx5-clean   # remove linux/fcitx5/build
 ```
 

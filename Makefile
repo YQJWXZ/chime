@@ -517,7 +517,9 @@ fcitx5-build:
 fcitx5-test: fcitx5-build
 	@ctest --test-dir "$(CURDIR)/linux/fcitx5/build" --output-on-failure
 
-fcitx5-install: fcitx5-build
+fcitx5-install:
+	@test -f "$(CURDIR)/linux/fcitx5/build/cmake_install.cmake" || { \
+		echo "linux/fcitx5/build is missing; run 'make fcitx5-build' first" >&2; exit 1; }
 	@cmake --install "$(CURDIR)/linux/fcitx5/build"
 
 fcitx5-clean:
