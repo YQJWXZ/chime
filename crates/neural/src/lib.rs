@@ -115,6 +115,15 @@ pub enum NeuralError {
     Safetensors(String),
 }
 
+impl From<chime_tensor::TensorError> for NeuralError {
+    fn from(err: chime_tensor::TensorError) -> Self {
+        match err {
+            chime_tensor::TensorError::Weights(msg) => Self::Safetensors(msg),
+            chime_tensor::TensorError::Io(e) => Self::Io(e),
+        }
+    }
+}
+
 impl From<chime_metal::MetalError> for NeuralError {
     fn from(err: chime_metal::MetalError) -> Self {
         Self::Safetensors(err.to_string())

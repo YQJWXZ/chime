@@ -6,7 +6,10 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
 
 pub mod asr;
-pub mod bpe;
+/// Re-export of the platform-neutral BPE tokenizer (`chime-tensor`) for API compatibility.
+pub mod bpe {
+    pub use chime_tensor::bpe::*;
+}
 pub mod buffer;
 pub mod context;
 pub mod error;
@@ -17,6 +20,11 @@ pub mod lora_trainer;
 pub mod model;
 pub mod qwen3;
 
+pub use chime_tensor::{
+    ByteLevelBpe, F32TensorMap, ModelConfig as MetalModelConfig, QuantConfig as MetalQuantConfig,
+    TensorError, build_gpt2_byte_encoder, load_optional_tensors_f32, load_tensor_f32,
+    pretokenize_qwen3,
+};
 pub use half::f16;
 
 pub use crate::{
@@ -24,15 +32,12 @@ pub use crate::{
         AsrAudioConfig, AsrQuantConfig, AsrTextConfig, AsrVoiceConfig, MetalAsrAudioCache,
         MetalQwen3Asr, asr_feat_out_len,
     },
-    bpe::{ByteLevelBpe, build_gpt2_byte_encoder},
     buffer::{ARENA_ALIGN, BufferView, MetalBuffer, ScratchArena, StorageMode},
     context::{CommandBatch, ComputePipeline, MetalContext},
     error::{MetalError, Result},
     heads::{MetalEagleHead, MetalLoraRouterHead, MetalSmartPunctHead},
     loader::{
-        LoadedBi12lWeights, LoadedQwen3Weights, MetalModelConfig, MetalQuantConfig,
-        MetalQwen3Layer, QuantLinear, load_optional_tensors_f32, load_qwen3_weights,
-        load_tensor_f32,
+        LoadedBi12lWeights, LoadedQwen3Weights, MetalQwen3Layer, QuantLinear, load_qwen3_weights,
     },
     lora::{MetalLoraAdapter, MetalLoraLayer, MetalLoraPair},
     lora_trainer::{

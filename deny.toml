@@ -65,6 +65,11 @@ expression = "LicenseRef-MITNC-1.0"
 license-files = [{ path = "../../LICENSE", hash = 0x329d2fce }]
 
 [[licenses.clarify]]
+crate = "chime-tensor"
+expression = "LicenseRef-MITNC-1.0"
+license-files = [{ path = "../../LICENSE", hash = 0x329d2fce }]
+
+[[licenses.clarify]]
 crate = "chime-voice"
 expression = "LicenseRef-MITNC-1.0"
 license-files = [{ path = "../../LICENSE", hash = 0x329d2fce }]

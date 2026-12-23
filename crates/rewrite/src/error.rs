@@ -27,6 +27,15 @@ pub enum RewriteError {
     Cancelled,
 }
 
+impl From<chime_tensor::TensorError> for RewriteError {
+    fn from(err: chime_tensor::TensorError) -> Self {
+        match err {
+            chime_tensor::TensorError::Weights(msg) => Self::InvalidPack(msg),
+            chime_tensor::TensorError::Io(e) => Self::Io(e),
+        }
+    }
+}
+
 impl From<chime_metal::MetalError> for RewriteError {
     fn from(err: chime_metal::MetalError) -> Self {
         match err {

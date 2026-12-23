@@ -194,6 +194,7 @@ dependencies = [
 name = "chime-metal"
 version = "0.43.1"
 dependencies = [
+ "chime-tensor",
  "dispatch2",
  "half",
  "memmap2",
@@ -213,6 +214,7 @@ version = "0.43.1"
 dependencies = [
  "chime-metal",
  "chime-phonetics",
+ "chime-tensor",
  "flume",
  "half",
  "pinyin",
@@ -239,6 +241,20 @@ name = "chime-rewrite"
 version = "0.43.1"
 dependencies = [
  "chime-metal",
+ "chime-tensor",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "chime-tensor"
+version = "0.43.1"
+dependencies = [
+ "half",
+ "memmap2",
  "safetensors",
  "serde",
  "serde_json",
@@ -254,6 +270,7 @@ dependencies = [
  "chime-metal",
  "chime-phonetics",
  "chime-rewrite",
+ "chime-tensor",
  "flume",
  "pinyin",
  "serde",

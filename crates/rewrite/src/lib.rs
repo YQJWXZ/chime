@@ -7,8 +7,8 @@
 //! - [`build_qwen3_chatml_prompt`], [`strip_conversational_wrapper`], [`has_repetition_loop`], and
 //!   [`compute_max_tokens`]: Qwen3 Instruct `/no_think` prompting and safety guards.
 //! - [`Qwen3RewriteModel`]: pure-Rust Native Metal 3.1 Qwen3 Instruct generator powered by
-//!   `chime-metal` primitives (fused `Linear`, `Embedding`, `ChunkedKvCache`, `ByteLevelBpe`,
-//!   `configure_metallib`).
+//!   `chime-metal` primitives (fused `Linear`, `Embedding`, `ChunkedKvCache`, `MetalCausalQwen3`)
+//!   and the `chime-tensor` tokenizer (`ByteLevelBpe`), `configure_metallib`).
 //! - [`run_worker_main`]: isolated `Chime --rewrite-worker` NDJSON subprocess with immediate atomic
 //!   cancellation and 60-second idle auto-exit.
 

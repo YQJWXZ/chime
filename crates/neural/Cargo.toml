@@ -11,6 +11,7 @@ workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 chime-metal = { workspace = true }
+chime-tensor = { workspace = true }
 chime-phonetics = { workspace = true }
 half = { workspace = true }
 flume = { workspace = true }

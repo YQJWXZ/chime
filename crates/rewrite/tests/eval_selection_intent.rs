@@ -2,7 +2,6 @@
 //! against the 1-token `Qwen3-1.7B` Selection Intent Gate (`COMMAND` vs `INSERT`) on
 //! `benchmarks/selection_intent_eval_60.jsonl`.
 #![cfg(any(target_os = "macos", target_os = "ios"))]
-
 #![allow(clippy::expect_used, clippy::cast_precision_loss)]
 
 use std::{path::Path, time::Instant};

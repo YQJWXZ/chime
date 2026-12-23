@@ -13,7 +13,8 @@
 
 use std::{collections::HashMap, fs, path::Path, sync::Mutex};
 
-use chime_metal::{ByteLevelBpe, MetalBidirQwen3, load_optional_tensors_f32};
+use chime_metal::MetalBidirQwen3;
+use chime_tensor::{ByteLevelBpe, load_optional_tensors_f32};
 use serde::Deserialize;
 
 use crate::{VoiceError, phonetic_rag::PhoneticMemoryIndex};

@@ -1,11 +1,11 @@
 //! Zero-dependency pure-Rust Qwen3 Byte-Level BPE tokenizer (`vocab.json` + `merges.txt`)
 //! tailored for Qwen3-ASR prompt construction and decoded transcript extraction.
 //!
-//! Delegates integer-ID BPE encoding and pre-decoded byte lookup to [`chime_metal::ByteLevelBpe`].
+//! Delegates integer-ID BPE encoding and pre-decoded byte lookup to [`chime_tensor::ByteLevelBpe`].
 
 use std::{collections::HashMap, fs, path::Path};
 
-use chime_metal::ByteLevelBpe;
+use chime_tensor::ByteLevelBpe;
 
 use crate::VoiceError;
 

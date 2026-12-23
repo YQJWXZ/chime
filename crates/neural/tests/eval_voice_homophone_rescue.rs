@@ -1,7 +1,6 @@
 //! Real-Metal `BI-12L` benchmark harness for open-domain Chinese voice ASR homophone rescue
 //! (`clade:RFC-99` M0 + M1).
 #![cfg(any(target_os = "macos", target_os = "ios"))]
-
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::cast_precision_loss)]
 
 use std::path::PathBuf;

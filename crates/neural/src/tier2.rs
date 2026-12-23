@@ -10,8 +10,9 @@
 
 use std::{collections::HashMap, fs, path::Path, sync::Mutex};
 
-use chime_metal::{ByteLevelBpe, MetalBidirQwen3, MetalCausalQwen3, load_optional_tensors_f32};
+use chime_metal::{MetalBidirQwen3, MetalCausalQwen3};
 use chime_phonetics::ShuangpinScheme;
+use chime_tensor::{ByteLevelBpe, load_optional_tensors_f32};
 use serde::{Deserialize, Serialize};
 
 use crate::{CompactVocab, NeuralBeamCandidate, NeuralError, ScoringMode};
@@ -46,7 +47,7 @@ impl Default for Tier2Config {
 }
 
 /// Pure-Rust `HuggingFace` GPT-2 / Qwen3 byte-level BPE tokenizer (`vocab.json` + `merges.txt`)
-/// backed by shared zero-alloc integer-ID [`chime_metal::ByteLevelBpe`].
+/// backed by shared zero-alloc integer-ID [`chime_tensor::ByteLevelBpe`].
 #[derive(Debug, Clone)]
 pub struct HfBpeTokenizer {
     bpe: ByteLevelBpe,

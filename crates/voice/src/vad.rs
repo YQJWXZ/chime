@@ -17,7 +17,7 @@ use std::{
     time::Instant,
 };
 
-use chime_metal::load_optional_tensors_f32;
+use chime_tensor::load_optional_tensors_f32;
 
 use crate::{
     VoiceError,

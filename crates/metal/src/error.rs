@@ -44,3 +44,12 @@ pub enum MetalError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+impl From<chime_tensor::TensorError> for MetalError {
+    fn from(err: chime_tensor::TensorError) -> Self {
+        match err {
+            chime_tensor::TensorError::Weights(msg) => Self::Weights(msg),
+            chime_tensor::TensorError::Io(e) => Self::Io(e),
+        }
+    }
+}

@@ -15,7 +15,8 @@ use std::{
     time::Instant,
 };
 
-use chime_metal::{ByteLevelBpe, MetalCausalQwen3};
+use chime_metal::MetalCausalQwen3;
+use chime_tensor::ByteLevelBpe;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -198,7 +199,7 @@ pub struct RewriteGenerationResult {
     pub stopped_by_repetition_guard: bool,
 }
 
-/// Pure-Rust Qwen3 Instruct tokenizer backed by [`chime_metal::ByteLevelBpe`], loading either
+/// Pure-Rust Qwen3 Instruct tokenizer backed by [`chime_tensor::ByteLevelBpe`], loading either
 /// `vocab.json` + `merges.txt` or `tokenizer.json`.
 #[derive(Debug, Clone)]
 pub struct RewriteTokenizer {
@@ -1763,7 +1764,8 @@ fn elapsed_ms_u64(start: Instant) -> u64 {
 mod tests {
     use std::collections::HashMap;
 
-    use chime_metal::{build_gpt2_byte_encoder, f16};
+    use chime_metal::f16;
+    use chime_tensor::build_gpt2_byte_encoder;
     use safetensors::{Dtype, tensor::TensorView};
     use tempfile::tempdir;
 

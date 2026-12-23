@@ -14,124 +14,16 @@
 
 use std::{collections::HashMap, fs, path::Path};
 
-use half::{bf16, f16};
+pub use chime_tensor::{ModelConfig as MetalModelConfig, QuantConfig as MetalQuantConfig};
+use half::f16;
 use memmap2::Mmap;
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
-use serde::Deserialize;
 
 use crate::{
     buffer::{ARENA_ALIGN, BufferView, MetalBuffer, StorageMode},
     context::MetalContext,
     error::{MetalError, Result},
 };
-
-/// Quantization section inside `config.json` (`quantization` or `quantization_config`).
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub struct MetalQuantConfig {
-    /// Linear layer weight bit width (`4` or `8`).
-    #[serde(default = "default_bits")]
-    pub bits: u32,
-    /// Affine quantization group size (`64` or `128`).
-    #[serde(default = "default_group_size")]
-    pub group_size: u32,
-    /// Optional separate bit width for `embed_tokens` / `lm_head` (`4` or `8`).
-    #[serde(default)]
-    pub embed_bits: Option<u32>,
-    /// Optional separate group size for `embed_tokens` / `lm_head`.
-    #[serde(default)]
-    pub embed_group_size: Option<u32>,
-}
-
-const fn default_bits() -> u32 {
-    4
-}
-const fn default_group_size() -> u32 {
-    64
-}
-
-impl Default for MetalQuantConfig {
-    fn default() -> Self {
-        Self {
-            bits: 4,
-            group_size: 64,
-            embed_bits: Some(8),
-            embed_group_size: None,
-        }
-    }
-}
-
-/// Model architecture hyperparameters parsed from `config.json`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct MetalModelConfig {
-    /// Vocabulary size (`36864` for BI-12L, `51648` for `edit_tagger`, `151936` for
-    /// Qwen3-1.7B/4B).
-    pub vocab_size: usize,
-    /// Hidden dimension (`1024` / `2048` / `2560`).
-    pub hidden_size: usize,
-    /// `SwiGLU` intermediate dimension (`3072` / `6144` / `9728`).
-    pub intermediate_size: usize,
-    /// Number of Transformer layers (`6` / `12` / `28` / `36`).
-    pub num_hidden_layers: usize,
-    /// Number of query attention heads (`16` / `32`).
-    pub num_attention_heads: usize,
-    /// Number of key/value attention heads (`8`).
-    pub num_key_value_heads: usize,
-    /// Per-head dimension (`128` on Qwen3).
-    #[serde(default = "default_head_dim")]
-    pub head_dim: usize,
-    /// `RMSNorm` epsilon (`1e-6`).
-    #[serde(default = "default_eps")]
-    pub rms_norm_eps: f32,
-    /// `RoPE` base theta (`1_000_000.0`).
-    #[serde(default = "default_rope_theta")]
-    pub rope_theta: f32,
-    /// Self-Normalizing LM Head log partition constant (`Some(12.521881)` for BI-12L SNLM).
-    #[serde(default)]
-    pub snlm_log_z: Option<f32>,
-    /// Optional `tie_word_embeddings` flag.
-    #[serde(default)]
-    pub tie_word_embeddings: Option<bool>,
-    /// Native `mlx-lm` quantization metadata.
-    #[serde(default)]
-    pub quantization: Option<MetalQuantConfig>,
-    /// Alternate `HuggingFace` / MLX quantization metadata field.
-    #[serde(default)]
-    pub quantization_config: Option<MetalQuantConfig>,
-}
-
-impl MetalModelConfig {
-    /// Returns effective quantization config (`quantization`, then `quantization_config`, then
-    /// BI-12L default).
-    #[must_use]
-    pub fn effective_quant(&self) -> MetalQuantConfig {
-        self.quantization
-            .or(self.quantization_config)
-            .unwrap_or_default()
-    }
-
-    /// Returns effective per-head dimension (`head_dim` if non-zero, otherwise
-    /// `hidden_size / num_attention_heads`).
-    #[must_use]
-    pub const fn effective_head_dim(&self) -> usize {
-        if self.head_dim > 0 {
-            self.head_dim
-        } else if let Some(hd) = self.hidden_size.checked_div(self.num_attention_heads) {
-            hd
-        } else {
-            128
-        }
-    }
-}
-
-const fn default_head_dim() -> usize {
-    128
-}
-const fn default_eps() -> f32 {
-    1e-6
-}
-const fn default_rope_theta() -> f32 {
-    1_000_000.0
-}
 
 /// Byte span `(offset, len)` inside [`LoadedBi12lWeights::weight_arena`].
 #[derive(Debug, Clone, Copy)]
@@ -360,45 +252,6 @@ fn view_to_f16_chunk<'a>(
         }
     };
     Ok((shape, chunk))
-}
-
-/// Decodes a `F32`, `F16`, or `BF16` tensor from `st` into a host `Vec<f32>` along with its shape.
-///
-/// # Errors
-///
-/// Returns [`MetalError::Weights`] if the tensor is missing or uses a non-float dtype.
-pub fn load_tensor_f32(st: &SafeTensors<'_>, name: &str) -> Result<(Vec<usize>, Vec<f32>)> {
-    let view = st
-        .tensor(name)
-        .map_err(|_| MetalError::Weights(format!("missing tensor `{name}`")))?;
-    let shape = view.shape().to_vec();
-    let data = view.data();
-    let values = match view.dtype() {
-        Dtype::F32 => data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&b| f32::from_le_bytes(b))
-            .collect(),
-        Dtype::F16 => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&b| f16::from_le_bytes(b).to_f32())
-            .collect(),
-        Dtype::BF16 => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&b| bf16::from_le_bytes(b).to_f32())
-            .collect(),
-        other => {
-            return Err(MetalError::Weights(format!(
-                "tensor `{name}` expected float dtype, got {other:?}"
-            )));
-        }
-    };
-    Ok((shape, values))
 }
 
 fn require_u32_tensor<'a, S: TensorSource>(
@@ -795,34 +648,6 @@ pub fn load_qwen3_weights(
         index: tensor_index,
     };
     load_qwen3_from_source(ctx, config, &sharded)
-}
-
-/// Map from tensor name to `(shape, decoded_f32_values)`.
-pub type F32TensorMap = HashMap<String, (Vec<usize>, Vec<f32>)>;
-
-/// Loads a requested subset of float tensors (`F32`/`F16`/`BF16`) from a single `.safetensors`
-/// file via read-only mmap and decodes each present tensor to `Vec<f32>`. Missing tensors are
-/// silently omitted so callers can probe optional heads (e.g. `null_ent_key`, `repair_router.*`)
-/// without violating `#![forbid(unsafe_code)]` in higher-level crates.
-///
-/// # Errors
-///
-/// Returns [`MetalError`] if the file cannot be opened/mapped/parsed or a requested tensor has a
-/// non-float dtype.
-pub fn load_optional_tensors_f32(path: &Path, names: &[&str]) -> Result<F32TensorMap> {
-    let file = fs::File::open(path)?;
-    // SAFETY: Read-only immutable `.safetensors` file on local disk.
-    #[allow(unsafe_code)]
-    let mmap = unsafe { Mmap::map(&file)? };
-    let st = SafeTensors::deserialize(&mmap)
-        .map_err(|e| MetalError::Weights(format!("invalid {}: {e}", path.display())))?;
-    let mut out = HashMap::with_capacity(names.len());
-    for &name in names {
-        if st.tensor(name).is_ok() {
-            out.insert(name.to_owned(), load_tensor_f32(&st, name)?);
-        }
-    }
-    Ok(out)
 }
 
 /// Loads `config.json` and `model.safetensors` from `model_dir` into ONE unified Metal GPU buffer.
