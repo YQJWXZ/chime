@@ -260,8 +260,16 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
             }
             auto *state = static_cast<ChimeICState *>(ic->property("chime"));
             if (state && state->session_ready) {
-                bridge_->setSecureInput(isSecureField(ic->capabilityFlags()));
-                syncContextFromIC(ic, state);
+                const bool secure = isSecureField(ic->capabilityFlags());
+                bridge_->setSecureInput(secure);
+                if (secure) {
+                    bridge_->resetSession(state->session_id);
+                    state->modifier.reset();
+                    state->last_response = {};
+                    clearPanel(ic);
+                } else {
+                    syncContextFromIC(ic, state);
+                }
             }
         });
 }
@@ -446,6 +454,15 @@ void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyE
     if (!ic) {
         return;
     }
+    const bool secure = isSecureField(ic->capabilityFlags());
+    if (bridge_) {
+        // The engine's host-level secure flag is global; refresh it for the focused client on
+        // every key so leaving a password field does not keep normal input disabled.
+        bridge_->setSecureInput(secure);
+    }
+    if (secure || ic->capabilityFlags().test(fcitx::CapabilityFlag::Disable)) {
+        return;
+    }
     const fcitx::Key key = keyEvent.key();
     const fcitx::Key rawKey = keyEvent.rawKey();
     const fcitx::KeyStates states = key.states();
@@ -473,9 +490,6 @@ void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyE
     }
 
     if (keyEvent.isRelease()) {
-        return;
-    }
-    if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Disable)) {
         return;
     }
 

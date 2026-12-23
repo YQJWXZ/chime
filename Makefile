@@ -522,7 +522,9 @@ fcitx5-install:
 		echo "linux/fcitx5/build is missing; run 'make fcitx5-build' first" >&2; exit 1; }
 	@if [ ! -f "$(CORE_DICT)" ]; then \
 		echo "WARNING: dist/core.imedict is missing; Chime will use the tiny built-in test lexicon." >&2; \
-		echo "         Run 'make build-core-dict' or extract core.imedict from a release app zip, then rebuild." >&2; \
+		echo "         Run 'make build-core-dict' or extract core.imedict from a release app zip." >&2; \
+	else \
+		install -Dm644 "$(CORE_DICT)" "$(DESTDIR)$(FCITX5_PREFIX)/share/chime/core.imedict"; \
 	fi
 	@cmake --install "$(CURDIR)/linux/fcitx5/build"
 
