@@ -19,7 +19,9 @@ ChimeEngineHandle *chime_engine_new_with_dirs(
     const char *bundle_resources_dir
 );
 void chime_engine_free(ChimeEngineHandle *engine);
+void chime_engine_set_secure_input(ChimeEngineHandle *engine, bool secure_input);
 
+/* app_bundle_id: host app identity (macOS bundle ID; Linux program name or WM_CLASS). */
 uint64_t chime_session_create(ChimeEngineHandle *engine, const char *app_bundle_id);
 void chime_session_destroy(ChimeEngineHandle *engine, uint64_t session_id);
 void chime_reset_session(ChimeEngineHandle *engine, uint64_t session_id);

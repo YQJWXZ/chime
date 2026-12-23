@@ -203,7 +203,7 @@ fn extract_multiword_phrases_deterministic(texts: &[String]) -> Vec<String> {
 }
 
 /// Optional zero-extra-RAM nightly review RPC against an already-resident `Chime --rewrite-worker`
-/// Unix socket (`~/Library/Application Support/Chime/rewrite-worker.sock`).
+/// Unix socket ([`crate::ChimePaths::rewrite_worker_socket`] on the current platform).
 #[cfg(unix)]
 fn try_resident_llm_nightly_review(
     app_support_dir: Option<&Path>,
@@ -218,15 +218,10 @@ fn try_resident_llm_nightly_review(
     if sanitized_sentences.is_empty() {
         return None;
     }
-    let sock_path = app_support_dir
-        .map(|d| d.join("rewrite-worker.sock"))
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| {
-                PathBuf::from(h)
-                    .join("Library/Application Support/Chime")
-                    .join("rewrite-worker.sock")
-            })
-        })?;
+    let sock_path = app_support_dir.map_or_else(
+        || crate::ChimePaths::resolve().rewrite_worker_socket(),
+        |d| d.join("rewrite-worker.sock"),
+    );
     if !sock_path.exists() {
         return None;
     }

@@ -156,7 +156,28 @@ pub unsafe extern "C" fn chime_engine_free(engine: *mut ChimeEngineHandle) {
     }
 }
 
+/// Pushes the host-reported secure-input state (e.g. macOS `IsSecureEventInputEnabled()`,
+/// Fcitx5 password client flag) into the engine. While active, key events are consumed and reset
+/// without recording input. Per-event [`chime_process_key`] `secure_input` also remains supported.
+///
+/// # Safety
+///
+/// `engine` must be null or a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chime_engine_set_secure_input(
+    engine: *mut ChimeEngineHandle,
+    secure_input: bool,
+) {
+    // SAFETY: Caller contract.
+    unsafe {
+        with_engine_mut(engine, (), |eng| eng.set_host_secure_input(secure_input));
+    }
+}
+
 /// Creates a lightweight session for `app_bundle_id` and returns its `session_id`.
+///
+/// `app_bundle_id` carries the host application identity: the bundle ID on macOS, or the program
+/// name / `WM_CLASS` on Linux. The parameter name is preserved for wire/API compatibility.
 ///
 /// # Safety
 ///

@@ -315,7 +315,7 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         replay: bool,
         /// Path to local read-only `user_store.db` for `--replay` (defaults to
-        /// `~/Library/Application Support/Chime/user_store.db`).
+        /// `ChimePaths::user_store_file()` (platform data dir)).
         #[arg(long)]
         replay_db: Option<PathBuf>,
         /// Number of most recent chronological samples evaluated in `--replay` after warming up on
@@ -875,10 +875,7 @@ fn main() -> Result<()> {
             run_golden_eval(&mut stdout, dict.as_deref(), &pack, neural.as_deref())?;
         }
         Commands::ConsolidateEntities { db, top, force } => {
-            let db_path = db.unwrap_or_else(|| {
-                let home = std::env::var("HOME").unwrap_or_default();
-                PathBuf::from(home).join("Library/Application Support/Chime/user_store.db")
-            });
+            let db_path = db.unwrap_or_else(|| default_app_support_dir().join("user_store.db"));
             let t0 = Instant::now();
             let mut store = chime_lexicon::UserStore::open_sqlite(&db_path)
                 .with_context(|| format!("failed to open {}", db_path.display()))?;
@@ -933,8 +930,7 @@ fn main() -> Result<()> {
             dry_run,
             skip_lora,
         } => {
-            let app_support = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-                .join("Library/Application Support/Chime");
+            let app_support = default_app_support_dir();
             let db_path = db.unwrap_or_else(|| app_support.join("user_store.db"));
             let t0 = Instant::now();
             let mut store = chime_lexicon::UserStore::open_sqlite(&db_path)
@@ -984,10 +980,7 @@ fn main() -> Result<()> {
             }
         }
         Commands::EvolutionStatus { db, reports } => {
-            let db_path = db.unwrap_or_else(|| {
-                PathBuf::from(std::env::var("HOME").unwrap_or_default())
-                    .join("Library/Application Support/Chime/user_store.db")
-            });
+            let db_path = db.unwrap_or_else(|| default_app_support_dir().join("user_store.db"));
             let store = chime_lexicon::UserStore::open_sqlite(&db_path)
                 .with_context(|| format!("failed to open {}", db_path.display()))?;
             writeln!(
@@ -1036,10 +1029,7 @@ fn main() -> Result<()> {
             confirm,
             db,
         } => {
-            let db_path = db.unwrap_or_else(|| {
-                PathBuf::from(std::env::var("HOME").unwrap_or_default())
-                    .join("Library/Application Support/Chime/user_store.db")
-            });
+            let db_path = db.unwrap_or_else(|| default_app_support_dir().join("user_store.db"));
             let mut store = chime_lexicon::UserStore::open_sqlite(&db_path)
                 .with_context(|| format!("failed to open {}", db_path.display()))?;
             let now_secs = std::time::SystemTime::now()
@@ -1092,8 +1082,7 @@ fn main() -> Result<()> {
             }
         }
         Commands::EvolutionRollback { db } => {
-            let app_support = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-                .join("Library/Application Support/Chime");
+            let app_support = default_app_support_dir();
             let db_path = db.unwrap_or_else(|| app_support.join("user_store.db"));
             let mut store = chime_lexicon::UserStore::open_sqlite(&db_path)
                 .with_context(|| format!("failed to open {}", db_path.display()))?;
@@ -1102,8 +1091,7 @@ fn main() -> Result<()> {
             writeln!(stdout, "Rollback complete (db={db_ok}, pack={pack_ok})")?;
         }
         Commands::EvolutionReset { db } => {
-            let app_support = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-                .join("Library/Application Support/Chime");
+            let app_support = default_app_support_dir();
             let db_path = db.unwrap_or_else(|| app_support.join("user_store.db"));
             let mut store = chime_lexicon::UserStore::open_sqlite(&db_path)
                 .with_context(|| format!("failed to open {}", db_path.display()))?;
@@ -1355,10 +1343,7 @@ fn load_third_party_to_lexicon(path: &Path) -> Result<Lexicon> {
 }
 
 fn default_app_support_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(
-        || PathBuf::from("/tmp/Chime"),
-        |h| PathBuf::from(h).join("Library/Application Support/Chime"),
-    )
+    chime_core::ChimePaths::resolve().data_dir().to_path_buf()
 }
 
 #[cfg(target_os = "macos")]

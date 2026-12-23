@@ -174,14 +174,41 @@ pub struct VoiceRepairRpcResponse {
 }
 
 /// Returns the per-user Unix domain socket path for sharing a resident `Chime --rewrite-worker`.
+///
+/// macOS uses `~/Library/Application Support/Chime/rewrite-worker.sock`. Linux uses
+/// `$XDG_RUNTIME_DIR/chime/rewrite-worker.sock` (falling back to
+/// `$XDG_CACHE_HOME/chime/run/rewrite-worker.sock`), mirroring
+/// `chime_core::ChimePaths::rewrite_worker_socket`.
 #[must_use]
 pub fn default_repair_socket_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(
-        PathBuf::from(home)
-            .join("Library/Application Support/Chime")
-            .join("rewrite-worker.sock"),
-    )
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            PathBuf::from(home)
+                .join("Library/Application Support/Chime")
+                .join("rewrite-worker.sock"),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let absolute_env = |key: &str| {
+            std::env::var_os(key)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        if let Some(runtime) = absolute_env("XDG_RUNTIME_DIR") {
+            return Some(runtime.join("chime").join("rewrite-worker.sock"));
+        }
+        let cache_root = absolute_env("XDG_CACHE_HOME").unwrap_or_else(|| {
+            std::env::var_os("HOME").map_or_else(
+                || std::env::temp_dir().join(".cache"),
+                |home| PathBuf::from(home).join(".cache"),
+            )
+        });
+        Some(cache_root.join("chime/run/rewrite-worker.sock"))
+    }
 }
 
 /// Attempts a fast (`< 0.1 ms` IPC) voice self-repair gate RPC against an already-running

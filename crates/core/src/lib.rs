@@ -10,7 +10,9 @@ pub mod emoji;
 pub mod evolution;
 pub mod key;
 pub mod metrics;
+pub mod paths;
 pub mod personalize;
+pub mod platform;
 pub mod punctuation;
 #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
 mod route_a;
@@ -29,10 +31,12 @@ use std::{
 use chime_decoder::apply_anti_jitter_freeze_window;
 pub use chime_decoder::{Candidate, NeuralReranker};
 use chime_decoder::{DecodeContext, IncrementalDecodeCache, LatticeDecoder, MatchKind};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use chime_lexicon::import_macos_text_replacements;
 use chime_lexicon::{
     CompiledDictBuilder, EnglishEditKind, Lexicon, TypingSample, UserStore, VariantNormalizer,
-    decode_dict_text_bytes, import_macos_text_replacements, parse_bdict_bytes,
-    parse_rime_dict_yaml, parse_scel_bytes, parse_tsv_dict,
+    decode_dict_text_bytes, parse_bdict_bytes, parse_rime_dict_yaml, parse_scel_bytes,
+    parse_tsv_dict,
 };
 pub use chime_lexicon::{UserSyncImportReport, UserSyncSnapshot};
 #[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
@@ -54,11 +58,13 @@ pub use crate::{
     },
     key::{KeyEvent, VirtualKey},
     metrics::{RuntimeCounters, RuntimeCountersSnapshot},
+    paths::ChimePaths,
     personalize::{
         ImePackManifest, InstalledImePack, PackBuildOptions, PersonalizeError, TrainingRecord,
         build_colab_training_jsonl, build_imepack_dir, build_imepack_v2, discover_installed_packs,
         install_imepack_dir,
     },
+    platform::{HostSecureInput, SecureInputState, effective_secure_input, normalize_host_app_id},
     punctuation::PunctuationState,
     sanitize::{SanitizeReport, sanitize_corpus_text},
     tuning::{
@@ -463,7 +469,11 @@ impl std::fmt::Debug for AsyncWakeSlot {
 /// LRU sessions.
 #[derive(Debug)]
 pub struct ChimeEngine {
+    /// Persistent data directory (`dicts/`, `packs/`, `neural/`, `user_store.db`).
     app_support_dir: Option<PathBuf>,
+    /// Configuration directory (`config.toml`); normally equals `app_support_dir` on macOS or
+    /// when `with_data_dir` is used, and maps to `$XDG_CONFIG_HOME/chime` on Linux.
+    config_dir: Option<PathBuf>,
     bundle_resources_dir: Option<PathBuf>,
     config: ChimeConfig,
     lexicon: Lexicon,
@@ -500,6 +510,8 @@ pub struct ChimeEngine {
     tuning: TuningConfig,
     /// Lock-free runtime diagnostic counters (`clade:RFC-64` M0.7).
     counters: RuntimeCounters,
+    /// Host-pushed secure-input state (password fields / protected clients).
+    host_secure_input: HostSecureInput,
 }
 
 impl Default for ChimeEngine {
@@ -515,6 +527,7 @@ impl ChimeEngine {
     pub fn new(config: ChimeConfig) -> Self {
         Self {
             app_support_dir: None,
+            config_dir: None,
             bundle_resources_dir: None,
             config,
             lexicon: Lexicon::with_builtin_seed(),
@@ -536,6 +549,7 @@ impl ChimeEngine {
             app_discourse_history: HashMap::new(),
             tuning: TuningConfig::load_from_env(),
             counters: RuntimeCounters::default(),
+            host_secure_input: HostSecureInput::new(),
         }
     }
 
@@ -555,6 +569,7 @@ impl ChimeEngine {
         }
         Self {
             app_support_dir: None,
+            config_dir: None,
             bundle_resources_dir: None,
             config,
             lexicon,
@@ -574,6 +589,7 @@ impl ChimeEngine {
             app_discourse_history: HashMap::new(),
             tuning,
             counters: RuntimeCounters::default(),
+            host_secure_input: HostSecureInput::new(),
         }
     }
 
@@ -625,29 +641,29 @@ impl ChimeEngine {
         }
     }
 
-    /// Initializes a full production engine backed by `app_support_dir` (`config.toml`,
-    /// `user_store.db`, `dicts/*.imedict`, `packs/*.imepack`, `neural/`) and optional
+    /// Initializes a full production engine from a [`ChimePaths`] layout (XDG on Linux,
+    /// `~/Library/Application Support/Chime` on macOS) and optional
     /// `bundle_resources_dir/core.imedict`.
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError`] if creating `app_support_dir` fails. Individual corrupt optional
-    /// assets degrade gracefully without crashing the IME.
-    pub fn with_data_dir(
-        app_support_dir: &Path,
+    /// Returns [`EngineError`] if creating required directories fails. Individual corrupt
+    /// optional assets degrade gracefully without crashing the IME.
+    pub fn with_paths(
+        paths: &ChimePaths,
         bundle_resources_dir: Option<&Path>,
     ) -> Result<Self, EngineError> {
-        std::fs::create_dir_all(app_support_dir)?;
-        std::fs::create_dir_all(app_support_dir.join("dicts"))?;
-        std::fs::create_dir_all(app_support_dir.join("packs"))?;
+        std::fs::create_dir_all(paths.config_dir())?;
+        std::fs::create_dir_all(paths.data_dir())?;
+        std::fs::create_dir_all(paths.dicts_dir())?;
+        std::fs::create_dir_all(paths.packs_dir())?;
 
-        let config =
-            ChimeConfig::load_or_init(&app_support_dir.join("config.toml")).unwrap_or_default();
-        let user_store =
-            UserStore::open_sqlite(&app_support_dir.join("user_store.db")).unwrap_or_default();
+        let config = ChimeConfig::load_or_init(&paths.config_file()).unwrap_or_default();
+        let user_store = UserStore::open_sqlite(&paths.user_store_file()).unwrap_or_default();
 
         let mut engine = Self {
-            app_support_dir: Some(app_support_dir.to_path_buf()),
+            app_support_dir: Some(paths.data_dir().to_path_buf()),
+            config_dir: Some(paths.config_dir().to_path_buf()),
             bundle_resources_dir: bundle_resources_dir.map(Path::to_path_buf),
             config,
             lexicon: Lexicon::with_builtin_seed(),
@@ -669,6 +685,7 @@ impl ChimeEngine {
             app_discourse_history: HashMap::new(),
             tuning: TuningConfig::load_from_env(),
             counters: RuntimeCounters::default(),
+            host_secure_input: HostSecureInput::new(),
         };
         engine.reload_assets();
         let now_secs = std::time::SystemTime::now()
@@ -678,11 +695,49 @@ impl ChimeEngine {
         Ok(engine)
     }
 
+    /// Initializes a full production engine backed by a single injected host directory
+    /// (`config.toml`, `user_store.db`, `dicts/*.imedict`, `packs/*.imepack`, `neural/`) and
+    /// optional `bundle_resources_dir/core.imedict`. Kept for `chime_engine_new_with_dirs` hosts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if creating the injected directories fails.
+    pub fn with_data_dir(
+        app_support_dir: &Path,
+        bundle_resources_dir: Option<&Path>,
+    ) -> Result<Self, EngineError> {
+        Self::with_paths(
+            &ChimePaths::from_data_dir(app_support_dir),
+            bundle_resources_dir,
+        )
+    }
+
+    /// Initializes a full production engine using platform default paths
+    /// ([`ChimePaths::resolve`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if creating required directories fails.
+    pub fn with_default_paths(bundle_resources_dir: Option<&Path>) -> Result<Self, EngineError> {
+        Self::with_paths(&ChimePaths::resolve(), bundle_resources_dir)
+    }
+
+    /// Updates the host-pushed secure-input state (macOS password fields, Fcitx5 password client).
+    pub fn set_host_secure_input(&mut self, secure_input: bool) {
+        self.host_secure_input.set(secure_input);
+    }
+
+    /// Returns whether the host currently reports a secure-input client.
+    #[must_use]
+    pub fn host_secure_input(&self) -> bool {
+        self.host_secure_input.is_secure_input()
+    }
+
     /// Hot-reloads `config.toml`, mounted `.imedict` dictionaries, `.imepack` cartridges,
     /// `macOS` text replacements, and Stage-2 neural model + `Multi-LoRA` sidecar adapters!
     #[allow(clippy::too_many_lines)]
     pub fn reload_assets(&mut self) {
-        if let Some(dir) = &self.app_support_dir
+        if let Some(dir) = &self.config_dir
             && let Ok(cfg) = ChimeConfig::load_or_init(&dir.join("config.toml"))
         {
             self.config = cfg;
@@ -747,6 +802,7 @@ impl ChimeEngine {
             }
 
             // Opportunistically import macOS System Text Replacements if readable.
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             if let Some(home) = std::env::var_os("HOME") {
                 let tr_db =
                     PathBuf::from(home).join("Library/KeyboardServices/TextReplacements.db");
@@ -854,7 +910,7 @@ impl ChimeEngine {
             || self.config.tier2_model_dir != config.tier2_model_dir
             || (self.config.tier2_margin_threshold - config.tier2_margin_threshold).abs() > 1e-4
             || (self.config.tier2_alpha - config.tier2_alpha).abs() > 1e-4;
-        if let Some(dir) = &self.app_support_dir {
+        if let Some(dir) = &self.config_dir {
             config.save(&dir.join("config.toml"))?;
         }
         self.config = config;
@@ -1214,13 +1270,18 @@ impl ChimeEngine {
 
     /// Allocates a lightweight `session_id`, evicting the oldest session if over
     /// `MAX_ACTIVE_SESSIONS`.
+    ///
+    /// `app_bundle_id` accepts the host application identity (macOS bundle ID or Linux
+    /// program/`WM_CLASS`); it is normalized with [`normalize_host_app_id`] while the wire/DB
+    /// field name remains `app_bundle_id` for compatibility.
     pub fn create_session(&mut self, app_bundle_id: impl Into<String>) -> u64 {
         let id = self.next_session_id;
         self.next_session_id = self.next_session_id.saturating_add(1);
         if self.sessions.len() >= MAX_ACTIVE_SESSIONS {
             self.sessions.pop_front();
         }
-        let mut sess = InputSession::new(id, app_bundle_id.into());
+        let host_app_id = normalize_host_app_id(&app_bundle_id.into());
+        let mut sess = InputSession::new(id, host_app_id);
         sess.inline_english_mode = self.inline_english_mode;
         self.sessions.push_back(sess);
         id
@@ -1559,7 +1620,7 @@ impl ChimeEngine {
     /// `config.toml`.
     pub fn toggle_punctuation(&mut self, session_id: u64) -> EngineResponse {
         self.config.chinese_punctuation = !self.config.chinese_punctuation;
-        if let Some(dir) = &self.app_support_dir {
+        if let Some(dir) = &self.config_dir {
             let _ = self.config.save(&dir.join("config.toml"));
         }
         let Some(idx) = self.touch_session(session_id) else {
@@ -1579,7 +1640,7 @@ impl ChimeEngine {
     /// `config.toml`.
     pub fn toggle_pangu_spacing(&mut self, session_id: u64) -> EngineResponse {
         self.config.pangu_spacing = !self.config.pangu_spacing;
-        if let Some(dir) = &self.app_support_dir {
+        if let Some(dir) = &self.config_dir {
             let _ = self.config.save(&dir.join("config.toml"));
         }
         let Some(idx) = self.touch_session(session_id) else {
@@ -2134,7 +2195,9 @@ impl ChimeEngine {
         // Opportunistically drain any finished Stage-2 rerank before handling the new key!
         let _ = self.poll_async_rerank(session_id);
 
-        if event.secure_input || event.has_command_or_ctrl {
+        if effective_secure_input(event.secure_input, &self.host_secure_input)
+            || event.has_command_or_ctrl
+        {
             self.reset_session(session_id);
             return EngineResponse::default();
         }

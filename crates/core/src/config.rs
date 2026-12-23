@@ -176,7 +176,8 @@ impl VoiceConfig {
     }
 }
 
-/// Root user configuration stored at `~/Library/Application Support/Chime/config.toml`.
+/// Root user configuration loaded from [`crate::ChimePaths::config_file`] (macOS:
+/// `~/Library/Application Support/Chime/config.toml`; Linux: `$XDG_CONFIG_HOME/chime/config.toml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct ChimeConfig {
@@ -288,7 +289,7 @@ pub struct ChimeConfig {
     pub tier2_enabled: bool,
     /// Optional local directory containing an MLX 4-bit Qwen3-Base bundle (`config.json`,
     /// `vocab.json`, `merges.txt`, `model.safetensors`). Empty defaults to
-    /// `~/Library/Application Support/Chime/models/tier2`.
+    /// [`crate::ChimePaths::models_dir`]`/tier2`.
     #[serde(default)]
     pub tier2_model_dir: String,
     /// Escalate to Tier-2 only when Tier-1 `score[0] - score[1] < tier2_margin_threshold`.
@@ -305,8 +306,7 @@ pub struct ChimeConfig {
     pub smart_punct_ghost: bool,
     /// Automatically normalize strictly context-free non-standard Chinese orthography variants
     /// (`部份→部分`, `想像→想象`, `为甚么→为什么`, …) across keyboard and voice outputs,
-    /// extensible via `~/Library/Application Support/Chime/variants.tsv` (default `true`, GitHub
-    /// #76).
+    /// extensible via [`crate::ChimePaths::variants_file`] (default `true`, GitHub #76).
     #[serde(default = "default_true")]
     pub normalize_variants: bool,
     /// 100% offline MLX hold-to-talk voice dictation settings (disabled by default).

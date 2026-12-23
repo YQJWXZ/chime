@@ -53,19 +53,23 @@ impl VirtualKey {
     }
 }
 
-/// Key event passed across the FFI boundary from `macOS` `InputMethodKit`.
+/// Key event passed across the FFI boundary from a Chime host (`InputMethodKit` on macOS,
+/// Fcitx5/IBus on Linux).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEvent {
     /// Printable ASCII byte (`0` when non-ASCII special key such as Arrow/PageUp).
     pub ascii_char: u8,
-    /// `macOS` virtual key code (`0x24` Return, `0x30` Tab, `0x31` Space, `0x33` Delete,
-    /// `0x35` Escape, `0x7B..0x7E` Arrows, `0x74`/`0x79` PageUp/Down).
+    /// Host virtual key code. macOS uses the `macOS` virtual key codes (`0x24` Return, `0x30`
+    /// Tab, `0x31` Space, `0x33` Delete, `0x35` Escape, `0x7B..0x7E` Arrows, `0x74`/`0x79`
+    /// PageUp/Down); Linux hosts map Fcitx5/evdev keys onto this enum before calling the engine.
     pub key_code: u16,
     /// True if Shift is held.
     pub shift: bool,
     /// True if Command, Control, or Option is held.
     pub has_command_or_ctrl: bool,
-    /// True if `macOS` `IsSecureEventInputEnabled()` is active (password / `sudo` field).
+    /// True if the host reports a secure input field (macOS `IsSecureEventInputEnabled()`;
+    /// Linux Fcitx5 password/client-state hint). May also be supplied once through
+    /// [`crate::ChimeEngine::set_host_secure_input`].
     pub secure_input: bool,
 }
 
