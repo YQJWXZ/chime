@@ -329,9 +329,17 @@ refactor(compute): introduce model-level compute backend trait and CPU reference
 
 ---
 
-### Phase 5 — Voice and rewrite on Linux (deferred)
+### Phase 5 — Voice and rewrite on Linux (in progress)
 
-- Port ASR feature extraction/VAD and `Qwen3-ASR` kernels, then `Qwen3-1.7B` rewrite worker.
+- [x] Portable deterministic `chime-rewrite` / `chime-voice` pipeline modules compile and are
+  tested on Linux (`c3ddcbe`).
+- [x] Portable pure-Rust Qwen3 causal generator with quantized weights + LoRA in
+  `chime-compute-cpu` (`f5c4203`).
+- [x] CPU `Qwen3RewriteModel` + worker protocol on Linux, with tiny-model golden `OK!` output
+  matching the Metal fixture; FFI features `rewrite-cpu` / `voice-cpu` expose the selection-intent
+  classifier, shared voice transcript polishing, and rewrite worker entry point.
+- [ ] CPU `Qwen3-ASR` acoustic/decoder backend and Linux voice worker.
+- [ ] Frontend UI integration for voice dictation and selected-text rewrite.
 - Gate behind feature flags; disable cleanly on unsupported platforms.
 - Evaluate using existing `benchmarks/` and `chime replay-gate` where portable.
 

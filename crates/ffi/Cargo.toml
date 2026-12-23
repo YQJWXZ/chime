@@ -17,13 +17,13 @@ default = ["neural-mlx", "voice-mlx", "rewrite-mlx"]
 neural-mlx = ["chime-core/neural-mlx"]
 neural-cpu = ["chime-core/neural-cpu"]
 voice-mlx = ["dep:chime-voice"]
+voice-cpu = ["dep:chime-voice"]
 rewrite-mlx = ["dep:chime-rewrite"]
+rewrite-cpu = ["dep:chime-rewrite"]
 
 [dependencies]
 chime-core = { workspace = true, default-features = false }
+chime-rewrite = { workspace = true, optional = true }
+chime-voice = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-chime-voice = { workspace = true, optional = true }
-chime-rewrite = { workspace = true, optional = true }

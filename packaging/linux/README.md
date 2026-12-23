@@ -1,8 +1,9 @@
 # Linux packaging and desktop integration
 
 Chime ships two Linux input-method frontends backed by the same portable `chime-ffi` library
-(`--no-default-features --features neural-cpu`; portable Rust + optional pure-Rust CPU reranker,
-no Apple MLX/Metal code) and shared bridge (`linux/common/`):
+(`--no-default-features --features rewrite-cpu,voice-cpu,neural-cpu`; portable Rust + CPU rewrite
+worker + transcript polishing + optional pure-Rust CPU reranker, no Apple MLX/Metal code) and
+shared bridge (`linux/common/`):
 
 - **Fcitx5 addon** (`linux/fcitx5/`) — `libchime-fcitx5.so`
 - **IBus engine** (`linux/ibus/`) — `chime-ibus-engine`
@@ -170,10 +171,12 @@ extra hotkey changes.
 
 ## Current limitations (tracked in `docs/adr/0001-linux-port-and-compute-backend.md`)
 
-- Linux builds use `chime-ffi --no-default-features --features neural-cpu`: optional pure-Rust
-  CPU neural reranking when a compatible bundle is placed in `~/.local/share/chime/neural/`
-  (background async worker with wake/poll delivery; Stage-1 fallback otherwise). Voice input and
-  AI rewrite are not available.
+- Linux builds use `chime-ffi --no-default-features --features rewrite-cpu,voice-cpu,neural-cpu`:
+  optional pure-Rust CPU neural reranking when a compatible bundle is placed in
+  `~/.local/share/chime/neural/` (background async worker with wake/poll delivery; Stage-1
+  fallback otherwise), plus the portable CPU rewrite model/worker (`chime-rewrite`) and shared
+  voice transcript-polish pipeline. The input-method frontends still expose keyboard Pinyin;
+  voice ASR inference (Metal-only) and voice/rewrite UI integration are not available.
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per
   session. Real desktop verification on GNOME/Wayland/X11 and GTK/Qt apps is still recommended.
 - No custom Chime candidate window on Linux: the host panel renders preedit/candidates; the 5×5

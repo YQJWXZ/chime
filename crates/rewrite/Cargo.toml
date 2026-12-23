@@ -18,6 +18,9 @@ thiserror = { workspace = true }
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 chime-metal = { workspace = true }
 
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
+[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+chime-compute-cpu = { workspace = true }
+
+[dev-dependencies]
 safetensors = { workspace = true }
 tempfile = { workspace = true }

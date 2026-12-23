@@ -265,6 +265,7 @@ dependencies = [
 name = "chime-rewrite"
 version = "0.43.1"
 dependencies = [
+ "chime-compute-cpu",
  "chime-metal",
  "chime-tensor",
  "safetensors",

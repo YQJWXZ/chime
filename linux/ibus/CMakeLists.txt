@@ -22,10 +22,11 @@ set(CHIME_IBUS_ENGINE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/ibus" CACHE STRING
 option(CHIME_ENABLE_NEURAL_CPU
     "Build the optional pure-Rust CPU neural reranker into the IBus engine" ON)
 
-set(CHIME_FFI_CARGO_ARGS --release -p chime-ffi --no-default-features)
+set(CHIME_FFI_FEATURES rewrite-cpu,voice-cpu)
 if(CHIME_ENABLE_NEURAL_CPU)
-    list(APPEND CHIME_FFI_CARGO_ARGS --features neural-cpu)
+    set(CHIME_FFI_FEATURES "${CHIME_FFI_FEATURES},neural-cpu")
 endif()
+set(CHIME_FFI_CARGO_ARGS --release -p chime-ffi --no-default-features --features ${CHIME_FFI_FEATURES})
 
 add_custom_target(chime_ffi_cargo
     COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${CHIME_FFI_TARGET_DIR}

@@ -1489,11 +1489,11 @@ pub extern "C" fn chime_rewrite_worker_main() -> i32 {
 /// that many seconds of inactivity; `clade:DES-409`).
 #[unsafe(no_mangle)]
 pub extern "C" fn chime_rewrite_worker_main_with_timeout(idle_timeout_secs: u64) -> i32 {
-    #[cfg(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[cfg(any(feature = "rewrite-mlx", feature = "rewrite-cpu"))]
     {
         chime_rewrite::run_worker_main_with_idle_timeout(idle_timeout_secs)
     }
-    #[cfg(not(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios"))))]
+    #[cfg(not(any(feature = "rewrite-mlx", feature = "rewrite-cpu")))]
     {
         let _ = idle_timeout_secs;
         1
@@ -1512,7 +1512,7 @@ pub unsafe extern "C" fn chime_classify_selection_intent(
     spoken_utterance: *const c_char,
     explicit_rewrite: bool,
 ) -> i32 {
-    #[cfg(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[cfg(any(feature = "rewrite-mlx", feature = "rewrite-cpu"))]
     {
         if selected_text.is_null() || spoken_utterance.is_null() {
             return i32::from(explicit_rewrite);
@@ -1537,7 +1537,7 @@ pub unsafe extern "C" fn chime_classify_selection_intent(
             chime_rewrite::SelectionIntent::DirectReplace => 0,
         }
     }
-    #[cfg(not(all(feature = "rewrite-mlx", any(target_os = "macos", target_os = "ios"))))]
+    #[cfg(not(any(feature = "rewrite-mlx", feature = "rewrite-cpu")))]
     {
         let _ = (selected_text, spoken_utterance);
         i32::from(explicit_rewrite)
@@ -1577,13 +1577,13 @@ pub unsafe extern "C" fn chime_voice_polish_text(
             .into_owned()
     };
 
-    #[cfg(all(feature = "voice-mlx", any(target_os = "macos", target_os = "ios")))]
+    #[cfg(any(feature = "voice-mlx", feature = "voice-cpu"))]
     {
         let style = chime_voice::VoiceOutputStyle::from_config_str(&style_str);
         let final_text = chime_voice::polish_voice_transcript(trimmed, style, pangu_spacing);
         to_c_string(&final_text)
     }
-    #[cfg(not(all(feature = "voice-mlx", any(target_os = "macos", target_os = "ios"))))]
+    #[cfg(not(any(feature = "voice-mlx", feature = "voice-cpu")))]
     {
         let _ = (style_str, pangu_spacing);
         to_c_string(trimmed)
@@ -1779,5 +1779,41 @@ mod tests {
 
         unsafe { chime_engine_free(engine) };
         Ok(())
+    }
+
+    #[cfg(any(feature = "voice-mlx", feature = "voice-cpu"))]
+    #[test]
+    fn portable_voice_polish_text_runs_shared_pipeline() {
+        let raw = CString::new("hello  world").unwrap_or_default();
+        let style = CString::new("light_clean").unwrap_or_default();
+        // SAFETY: Both pointers are valid NUL-terminated strings for the duration of the call.
+        let out_ptr = unsafe { chime_voice_polish_text(raw.as_ptr(), style.as_ptr(), true) };
+        assert!(!out_ptr.is_null());
+        // SAFETY: `out_ptr` is a freshly allocated C string returned by the FFI.
+        let out = unsafe { CStr::from_ptr(out_ptr) }
+            .to_string_lossy()
+            .into_owned();
+        // SAFETY: Frees the pointer exactly once.
+        unsafe { chime_string_free(out_ptr) };
+        let style = chime_voice::VoiceOutputStyle::from_config_str("light_clean");
+        let expected = chime_voice::polish_voice_transcript("hello  world", style, true);
+        assert_eq!(out, expected);
+        assert_ne!(out, "");
+    }
+
+    #[cfg(any(feature = "rewrite-mlx", feature = "rewrite-cpu"))]
+    #[test]
+    fn portable_selection_intent_classifier_is_live() {
+        let selected = CString::new("hello").unwrap_or_default();
+        let spoken = CString::new("翻译成中文").unwrap_or_default();
+        // SAFETY: Both pointers are valid NUL-terminated strings.
+        let rewrite =
+            unsafe { chime_classify_selection_intent(selected.as_ptr(), spoken.as_ptr(), false) };
+        assert_eq!(rewrite, 1);
+        let empty = CString::new("").unwrap_or_default();
+        // SAFETY: Both pointers are valid NUL-terminated strings.
+        let direct =
+            unsafe { chime_classify_selection_intent(empty.as_ptr(), spoken.as_ptr(), false) };
+        assert_eq!(direct, 0);
     }
 }

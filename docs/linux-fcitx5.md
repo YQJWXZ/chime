@@ -4,9 +4,10 @@ This guide covers the experimental Linux host for Chime: a native **Fcitx5** inp
 (`linux/fcitx5/`) that talks to the portable Rust engine through the `chime-ffi` C ABI.
 
 The Linux milestone ships **keyboard Pinyin** (Stage-1 lattice/lexicon decoding + local user
-history) and an optional pure-Rust **CPU neural reranker** when a compatible text-model bundle is
-installed. Voice dictation and AI rewrite are not available on Linux yet. See
-[Known limitations](#known-limitations).
+history), an optional pure-Rust **CPU neural reranker** when a compatible text-model bundle is
+installed, and a portable **CPU rewrite model + worker** (`chime-rewrite`). The Fcitx5 addon UI
+still exposes keyboard Pinyin only; voice dictation ASR and rewrite UI integration are not
+available yet. See [Known limitations](#known-limitations).
 
 ## What is included
 
@@ -36,9 +37,10 @@ Requirements:
 - Fcitx5 5.1.7+ development headers/libraries (for example Ubuntu 24.04 or newer) (`Fcitx5Core`, `Fcitx5Config`, `Fcitx5Utils`)
 
 The build links the `chime-ffi` **static** library built with
-`--no-default-features --features neural-cpu` (Apple MLX/voice/rewrite code is compiled out on
-Linux; `neural-cpu` enables the portable pure-Rust CPU reranker). Pass
-`-DCHIME_ENABLE_NEURAL_CPU=OFF` to CMake to build a smaller Stage-1-only addon.
+`--no-default-features --features rewrite-cpu,voice-cpu,neural-cpu` (Apple MLX code is compiled
+out on Linux; `rewrite-cpu` enables the portable CPU rewrite model/worker, `voice-cpu` enables the
+shared transcript-polish pipeline, and `neural-cpu` enables the portable CPU reranker). Pass
+`-DCHIME_ENABLE_NEURAL_CPU=OFF` to CMake to build a smaller rerank-free addon.
 
 ### Arch Linux
 
@@ -254,11 +256,13 @@ file, and `packaging/linux/README.md` documents the same setup.
   build reports ~467 ms load, ~234 ms for a warm same-prefix batch (10-token prefix, 6
   candidates), and ~470 ms after a changed prefix. Scores still execute on a single worker
   thread; keystrokes remain on the Stage-1 path while a batch runs.
-- **No voice / rewrite engine yet**: voice dictation and AI rewrite model inference/workers are
-  still macOS-only. The portable pure-Rust pieces of `chime-rewrite` (intent, prompt, entity and
-  numeric guards) and `chime-voice` (transcript polishing, mel/VAD, hotword trie, phonetic RAG,
-  tokenizer, framing protocol) now build and are unit-tested on Linux as the first Phase 5 step;
-  Linux CPU model backends and host workers are still pending.
+- **CPU rewrite model / worker available, no voice ASR yet**: `chime-rewrite` now compiles its
+  isolated `--rewrite-worker` protocol and a portable CPU Qwen3 generator on Linux
+  (`crates/rewrite/src/model_cpu.rs`, backed by `chime-compute-cpu`). The named golden tiny-model
+  test produces the same `OK!` greedy output as the Metal path, and `chime_classify_selection_intent`
+  plus `chime_voice_polish_text` are live in the Linux FFI build. Voice dictation ASR inference
+  (the `Qwen3-ASR` acoustic/decoder model) and the desktop UI integration for voice/rewrite remain
+  Apple-first / pending. There is no model bundle downloader in the engine.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact
@@ -364,4 +368,6 @@ Remaining follow-up work:
   one worker thread).
 - Real-desktop verification of the IBus host (stock Ubuntu/GNOME, Wayland/X11, Qt apps); see
   [`docs/linux-ibus.md`](linux-ibus.md).
-- Voice dictation and rewrite ports (deferred, ADR Phase 5).
+- Voice dictation ASR CPU port and Linux frontend integration for voice/rewrite (ADR Phase 5
+  follow-ups; the CPU rewrite model/worker and shared voice deterministic pipeline are now
+  portable).

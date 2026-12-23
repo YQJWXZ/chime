@@ -16,6 +16,9 @@ pub enum RewriteError {
     /// Native Metal 3.1 tensor or operator failure.
     #[error("Metal rewrite inference error: {0}")]
     Mlx(String),
+    /// Portable CPU inference failure.
+    #[error("CPU rewrite inference error: {0}")]
+    Compute(String),
     /// Filesystem or worker stdio I/O failure.
     #[error("rewrite I/O error: {0}")]
     Io(#[from] io::Error),

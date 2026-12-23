@@ -17,16 +17,17 @@ pub mod error;
 pub mod intent;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod model;
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[path = "model_cpu.rs"]
+pub mod model;
 pub mod numeric_guard;
 pub mod numeric_itn;
 pub mod prompt;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod worker;
 
 pub use entity_guard::verify_and_repair_entity_fidelity;
 pub use error::RewriteError;
 pub use intent::{SelectionIntent, classify_selection_intent};
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use model::{
     EosTokenIds, Qwen3Config, Qwen3RewriteModel, RewriteGenerationResult, RewriteQuantConfig,
     RewriteTokenizer, SamplingConfig, VoiceRepairDecision,
@@ -45,7 +46,6 @@ pub use prompt::{
     format_voice_unified_polish_input, format_voice_unified_polish_input_with_history,
     has_repetition_loop, strip_conversational_wrapper,
 };
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use worker::{
     DEFAULT_IDLE_EXIT_SECS, InboundRewriteCommand, OutboundRewriteEvent, VoiceRepairRpcRequest,
     VoiceRepairRpcResponse, default_repair_socket_path, run_worker_main,
