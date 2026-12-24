@@ -258,6 +258,22 @@ reinstalled together in the Ubuntu 24.04 container. Re-run on the installed pack
   rewrite `这个方案我暂时认为不够成熟，建议我们进行更深入的评估和调整。`; IBus Pinyin `你好`.
 - Fcitx5 5.1.7 aux-up toast runtime check passed (see above).
 
+## Arch Linux / AUR packaging validation (2026-12-24)
+
+Built `packaging/aur/PKGBUILD` as an unprivileged `builder` user in a clean
+`archlinux:latest` container (`makepkg -s --noconfirm --needed`) against the
+`feat/linux-port` branch. Found and fixed a real packaging failure: Arch's global
+`-flto=auto` left the bundled SQLite C object's `sqlite3_*` symbols unresolved when linking
+`libchime_ffi.a` into the addon/test binaries; the PKGBUILD now sets `options=('!lto')`.
+
+- `makepkg` produced `chime-fcitx5-git 0.43.1.r0.ge2b820e-1` (plus debug package) and `pacman -U`
+  installed cleanly.
+- Installed layout verified: `/usr/lib/fcitx5/libchime-fcitx5.so`,
+  `/usr/lib/fcitx5/chime/{chime-voice-worker,chime-rewrite-worker}`,
+  `/usr/share/chime/core.imedict`, `/usr/share/fcitx5/addon/chime.conf`,
+  `/usr/share/fcitx5/inputmethod/chime.conf`; `ldd` shows no missing libraries.
+- Installed-package headless Fcitx5 E2E in the Arch container: **35/35 checks passed**.
+
 ## Findings and follow-ups
 
 1. **CPU voice/rewrite latency is materially reduced, but remains heavier than Apple Silicon MLX.**
