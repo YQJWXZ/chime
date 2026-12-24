@@ -253,8 +253,9 @@ Behaviour:
   the transcript is inserted directly.
 - Release before 300 ms (or cancel with `Escape`, switching input contexts, or entering a
   password field) commits nothing.
-- On Fcitx5 `>= 5.1.9` the worker wakes the UI through `EventDispatcher`; older Fcitx5 builds
-  disable the voice hotkey because they lack cross-thread event scheduling.
+- On Fcitx5 `>= 5.1.9` the worker wakes the UI through `EventDispatcher`; older builds
+  (Ubuntu 24.04 ships 5.1.7) poll the main loop every 25 ms only while rerank or voice work is
+  active, so the same paths work without upgrading system Fcitx5.
 - On Linux the CPU voice backend is **final-only**: audio is captured to a temporary file and
   transcribed after release, so live streaming previews (`live_preview`) are not shown. Worker
   binaries are installed under `/usr/lib/fcitx5/chime/` (Arch) or the multiarch equivalent; set
@@ -299,14 +300,13 @@ file, and `packaging/linux/README.md` documents the same setup.
   (`config.json`, `vocab.json`, `model.safetensors`) is placed in
   `${XDG_DATA_HOME:-~/.local/share}/chime/neural/` (or `<resources>/neural/`), and then scores
   candidates asynchronously on a background worker so keystrokes stay on the Stage-1 path.
-  Completed reranks are pushed back via the wake callback and applied when Fcitx5 polls; this
-  delivery requires Fcitx5 `>= 5.1.9` (the version with a cross-thread `EventDispatcher`). On
-  older Fcitx5 builds async results cannot wake the UI, so set `cpu_rerank_enabled = false` in
-  `~/.config/chime/config.toml` to avoid background CPU work. The worker reuses a per-prefix KV
-  cache across candidates and calls, debounces a typing burst (60 ms quiet, capped at 200 ms) to
-  the latest generation per session, and runs on one background thread. Missing or invalid
-  bundles fall back to Stage-1 automatically. Pinyin-conditioned (`pinyin_char_v1`) bundles are
-  not supported by this plain-text scoring path.
+  Completed reranks are pushed back via the wake callback and applied when Fcitx5 polls: on
+  Fcitx5 `>= 5.1.9` through `EventDispatcher`, and on older builds (such as Ubuntu 24.04's
+  5.1.7) through a 25 ms main-loop timer that runs only while async work is pending. The worker
+  reuses a per-prefix KV cache across candidates and calls, debounces a typing burst (60 ms
+  quiet, capped at 200 ms) to the latest generation per session, and runs on one background
+  thread. Missing or invalid bundles fall back to Stage-1 automatically. Pinyin-conditioned
+  (`pinyin_char_v1`) bundles are not supported by this plain-text scoring path.
 - **CPU rerank benchmark**: on the full v0.30.0 base bundle (Qwen3 12L, hidden 1024, 4-bit
   group-64 affine weights, vocab 36864), the `bench_rerank` example on a Ryzen 7 4800H baseline
   build reports ~467 ms load, ~234 ms for a warm same-prefix batch (10-token prefix, 6
@@ -321,7 +321,8 @@ file, and `packaging/linux/README.md` documents the same setup.
   preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit
   biasing and the shared deterministic final polish pipeline are supported). Selected-text
   rewrite relies on the X11/Wayland primary selection; apps that do not expose a selection there
-  require `CHIME_PRIMARY_SELECTION_CMD`. Voice wake delivery requires Fcitx5 `>= 5.1.9`.
+  require `CHIME_PRIMARY_SELECTION_CMD`. Voice wake delivery uses `EventDispatcher` on Fcitx5
+  `>= 5.1.9` and the same 25 ms main-loop polling fallback on older builds.
 - **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H, the standard 0.6B
   voice pack takes ~12 s to transcribe a 2 s utterance and selected-text rewrite takes ~65–86 s
   end to end (see [`docs/linux-acceptance.md`](linux-acceptance.md)). This is a known performance
@@ -428,7 +429,8 @@ tests. Phase 6 adds packaging (`packaging/aur/PKGBUILD`, `packaging/debian/build
 the headless Fcitx5 D-Bus end-to-end suite (`make fcitx5-e2e`). The companion IBus frontend now
 shares `linux/common/src/chime_bridge.*` and has its own build, packaging, CI, and headless E2E
 coverage (`docs/linux-ibus.md`). The Fcitx5 addon supports Fcitx5 `>= 5.1.7` (Ubuntu 24.04 ships
-5.1.7); custom autocorrect toasts need Fcitx5 `>= 5.1.11`.
+5.1.7); async rerank and voice/rewrite work on 5.1.7 through the main-loop polling fallback, while
+custom autocorrect toasts need Fcitx5 `>= 5.1.11`.
 
 Remaining follow-up work:
 

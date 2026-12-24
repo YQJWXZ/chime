@@ -19,6 +19,7 @@ class InputContext;
 class InputContextEvent;
 class InputMethodEntry;
 class KeyEvent;
+struct EventSourceTime;
 } // namespace fcitx
 
 namespace chime {
@@ -66,8 +67,9 @@ private:
                        const chime::EngineResponse &response, bool announce);
     void clearPanel(fcitx::InputContext *ic);
     void toggleEnglish(fcitx::InputContext *ic, chime::ChimeICState *state);
-    void pollAsyncForAllContexts();
+    bool pollAsyncForAllContexts();
     void scheduleAsyncPoll();
+    void startLegacyPollTimer();
     void maybeReloadConfig();
     void rememberConfigMtime();
     void drainVoiceEvents();
@@ -88,4 +90,7 @@ private:
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> destroyed_watcher_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> capability_watcher_;
+#if !defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
+    std::unique_ptr<fcitx::EventSourceTime> legacy_poll_timer_;
+#endif
 };

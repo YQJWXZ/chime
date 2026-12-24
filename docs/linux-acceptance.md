@@ -121,6 +121,15 @@ Worker binaries default to `target/release/chime-{voice,rewrite}-worker` and can
 - PipeWire audio capture (`parec --format=s16le --rate=16000 --channels=1 --latency-msec=20`)
   produced a valid 16 kHz mono stream (silence without a human speaker).
 
+### Ubuntu 24.04 / Fcitx5 5.1.7 compatibility (2026-12-24)
+
+- Built the addon against stock Ubuntu 24.04 `fcitx5` 5.1.7 in a clean container, using the
+  main-loop polling fallback for builds without `EventDispatcher`.
+- Headless fake-worker Fcitx5 suite: **35/35 checks passed**.
+- Headless real-model Fcitx5 suite: **17/17 checks passed** (rerank async UI update, dictation,
+  rewrite, Escape cancel). Dictation commit latency was `13.84 s` cold / `12.99 s` warm and
+  selected-text rewrite took `67.64 s` on the single-threaded CPU backend.
+
 ## Findings and follow-ups
 
 1. **Performance is the current blocker for usable voice/rewrite parity.**

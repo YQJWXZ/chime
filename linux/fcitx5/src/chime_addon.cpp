@@ -1,6 +1,7 @@
 #include "chime_addon.hpp"
 
 #include <fcitx-utils/capabilityflags.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/log.h>
@@ -35,6 +36,12 @@ double monotonicNowSeconds() {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
+
+#if !defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
+// Fcitx5 < 5.1.9 lacks a cross-thread EventDispatcher; poll the main loop while async work is
+// active instead. The interval is only paid during reranker/voice work, never at idle.
+constexpr std::uint64_t kLegacyPollIntervalUs = 25'000;
+#endif
 
 bool isSecureField(const fcitx::CapabilityFlags &flags) {
     return flags.testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
@@ -268,9 +275,9 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
 
     instance_->inputContextManager().registerProperty("chime", &state_factory_);
 
-    const std::weak_ptr<bool> weakAlive = alive_;
 #if defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
     if (bridge_ && bridge_->valid()) {
+        const std::weak_ptr<bool> weakAlive = alive_;
         bridge_->registerWakeCallback([this, weakAlive]() {
             auto live = weakAlive.lock();
             if (!live || !*live || instance_ == nullptr) {
@@ -284,16 +291,7 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
                 pollAsyncForAllContexts();
             });
         });
-    }
-#else
-    // Fcitx5 < 5.1.9 cannot marshal async wakeups onto its event loop; the CPU worker's result
-    // is drained opportunistically on the next scheduled poll (async rerank delivery requires
-    // Fcitx5 >= 5.1.9, otherwise disable `cpu_rerank_enabled` and rely on Stage-1).
-    (void)weakAlive;
-#endif
 
-#if defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
-    if (bridge_ && bridge_->valid()) {
         const std::weak_ptr<bool> voiceAlive = alive_;
         voice_host_ = std::make_unique<chime::ChimeVoiceHost>(
             bridge_.get(), [this, voiceAlive]() {
@@ -309,6 +307,30 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
                     drainVoiceEvents();
                 });
             });
+    }
+#else
+    if (bridge_ && bridge_->valid()) {
+        // Fcitx5 < 5.1.9 has no cross-thread EventDispatcher. The worker only enqueues events;
+        // key events start this main-loop polling timer, which drains rerank/voice results until
+        // both are idle and then disables itself.
+        voice_host_ = std::make_unique<chime::ChimeVoiceHost>(bridge_.get(), []() {});
+        legacy_poll_timer_ = instance_->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kLegacyPollIntervalUs, 0,
+            [this](fcitx::EventSourceTime *source, std::uint64_t) {
+                if (!*alive_) {
+                    return false;
+                }
+                drainVoiceEvents();
+                const bool asyncPending = pollAsyncForAllContexts();
+                const bool voiceActive = voice_host_ && voice_host_->active();
+                if (asyncPending || voiceActive) {
+                    source->setNextInterval(kLegacyPollIntervalUs);
+                    source->setOneShot();
+                    return true;
+                }
+                return false;
+            });
+        legacy_poll_timer_->setEnabled(false);
     }
 #endif
 
@@ -362,6 +384,9 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
 
 ChimeAddon::~ChimeAddon() {
     *alive_ = false;
+#if !defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
+    legacy_poll_timer_.reset();
+#endif
     destroyed_watcher_.reset();
     capability_watcher_.reset();
     if (voice_host_) {
@@ -728,6 +753,7 @@ void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyE
                 if (!keyEvent.isRelease()) {
                     voice_ic_ = ic;
                 }
+                startLegacyPollTimer();
                 keyEvent.filterAndAccept();
                 return;
             }
@@ -737,6 +763,7 @@ void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyE
                 (key.sym() == FcitxKey_Escape || rawKey.sym() == FcitxKey_Escape)) {
                 voice_host_->cancel();
             }
+            startLegacyPollTimer();
             keyEvent.filterAndAccept();
             return;
         }
@@ -967,6 +994,16 @@ void ChimeAddon::maybeReloadConfig() {
     FCITX_INFO() << "Chime: reloaded config.toml";
 }
 
+void ChimeAddon::startLegacyPollTimer() {
+#if !defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
+    if (!legacy_poll_timer_ || legacy_poll_timer_->isEnabled()) {
+        return;
+    }
+    legacy_poll_timer_->setNextInterval(kLegacyPollIntervalUs);
+    legacy_poll_timer_->setOneShot();
+#endif
+}
+
 void ChimeAddon::scheduleAsyncPoll() {
     if (!instance_ || !bridge_) {
         return;
@@ -981,17 +1018,18 @@ void ChimeAddon::scheduleAsyncPoll() {
         pollAsyncForAllContexts();
     });
 #else
-    // Fcitx5 < 5.1.9 has no cross-thread EventDispatcher. Poll immediately as a best-effort
-    // drain so stale CPU rerank results never accumulate in the engine queue.
-    pollAsyncForAllContexts();
+    // Fcitx5 < 5.1.9 has no cross-thread EventDispatcher; poll from the main-loop timer until
+    // the worker queue is drained.
+    startLegacyPollTimer();
 #endif
 }
 
-void ChimeAddon::pollAsyncForAllContexts() {
+bool ChimeAddon::pollAsyncForAllContexts() {
     if (!instance_ || !bridge_) {
-        return;
+        return false;
     }
-    instance_->inputContextManager().foreach([this](fcitx::InputContext *ic) {
+    bool pending = false;
+    instance_->inputContextManager().foreach([this, &pending](fcitx::InputContext *ic) {
         if (!ic || !ic->hasFocus()) {
             return true;
         }
@@ -1008,8 +1046,12 @@ void ChimeAddon::pollAsyncForAllContexts() {
              !response.preedit_text.empty() || !response.candidates.empty())) {
             applyResponse(ic, state, response, false);
         }
+        if (bridge_->hasPendingAsyncWork(state->session_id)) {
+            pending = true;
+        }
         return true;
     });
+    return pending;
 }
 
 class ChimeAddonFactory final : public fcitx::AddonFactory {

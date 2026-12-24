@@ -202,7 +202,9 @@ packaging/linux/install-models.sh --set voice    # one pack: rerank|voice|rewrit
 ```
 
 There is no in-app downloader or settings GUI yet. CPU voice output is final-only (no streaming
-preview). Fcitx5 wake delivery requires Fcitx5 `>= 5.1.9`. The current single-threaded CPU backend
+preview). Fcitx5 wake delivery uses `EventDispatcher` on Fcitx5 `>= 5.1.9`; on older builds
+(Ubuntu 24.04 ships 5.1.7) the addon uses a 25 ms main-loop polling fallback only while async
+work is active. The current single-threaded CPU backend
 is slow on laptop CPUs (about 12 s for a 2 s utterance and 65–86 s for a selected-text rewrite on a
 Ryzen 7 4800H); see [`docs/linux-acceptance.md`](../../docs/linux-acceptance.md) for the real-model
 acceptance report and the manual desktop checklist.
