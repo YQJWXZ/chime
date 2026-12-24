@@ -347,6 +347,10 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
                     voice_ui_shown_ = false;
                     voice_notice_shown_ = false;
                 }
+                if (ic == aux_toast_ic_) {
+                    aux_toast_ic_ = nullptr;
+                    aux_toast_timer_.reset();
+                }
                 destroySessionForContext(ic);
             }
         });
@@ -384,6 +388,7 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
 
 ChimeAddon::~ChimeAddon() {
     *alive_ = false;
+    aux_toast_timer_.reset();
 #if !defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
     legacy_poll_timer_.reset();
 #endif
@@ -580,10 +585,9 @@ void ChimeAddon::applyResponse(fcitx::InputContext *ic, ChimeICState *state,
 #if defined(CHIME_FCITX5_HAS_CUSTOM_IM_INFO)
         instance_->showCustomInputMethodInformation(ic, response.toast_override);
 #else
-        // Fcitx5 < 5.1.11 cannot show a custom toast string; keep the status info generic.
-        if (announce && response.show_status_toast) {
-            instance_->showInputMethodInformation(ic);
-        }
+        // Fcitx5 < 5.1.11 has no custom toast API; surface the actual autocorrect/undo hint in
+        // the input panel's aux-up row with the same auto-hide behavior as the IBus frontend.
+        showAuxToast(ic, response.toast_override);
 #endif
     } else if (announce && response.show_status_toast) {
         instance_->showInputMethodInformation(ic);
@@ -672,17 +676,56 @@ void ChimeAddon::clearVoiceStatus(fcitx::InputContext *ic) {
     voice_notice_shown_ = false;
 }
 
+void ChimeAddon::showAuxToast(fcitx::InputContext *ic, const std::string &text,
+                              std::uint64_t durationUs) {
+    if (!ic || text.empty()) {
+        return;
+    }
+    auto &panel = ic->inputPanel();
+    panel.setAuxUp(fcitx::Text(text));
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    aux_toast_ic_ = ic;
+    aux_toast_timer_.reset();
+    aux_toast_timer_ = instance_->eventLoop().addTimeEvent(
+        CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + durationUs, 0,
+        [this, ic](fcitx::EventSourceTime *, std::uint64_t) {
+            if (!*alive_) {
+                return false;
+            }
+            if (aux_toast_ic_ == ic) {
+                aux_toast_ic_ = nullptr;
+                auto &panel = ic->inputPanel();
+                panel.setAuxUp(fcitx::Text());
+                ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+            }
+            return false;
+        });
+    aux_toast_timer_->setOneShot();
+}
+
+void ChimeAddon::clearAuxToast(fcitx::InputContext *ic) {
+    if (!ic || aux_toast_ic_ != ic) {
+        return;
+    }
+    aux_toast_ic_ = nullptr;
+    aux_toast_timer_.reset();
+    auto &panel = ic->inputPanel();
+    panel.setAuxUp(fcitx::Text());
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+}
+
 void ChimeAddon::showVoiceError(fcitx::InputContext *ic, const std::string &text) {
     if (!ic || text.empty()) {
         return;
     }
     clearVoiceStatus(ic);
+    clearAuxToast(ic);
 #if defined(CHIME_FCITX5_HAS_CUSTOM_IM_INFO)
     instance_->showCustomInputMethodInformation(ic, text);
 #else
-    // Older Fcitx5 releases cannot show a custom toast; surface the error in the preedit until
-    // the next key press.
-    showVoiceStatus(ic, text);
+    // Older Fcitx5 releases cannot show a custom toast; use a slightly longer-lived aux-up
+    // notice (cleared on the next key press as well) instead of occupying the client preedit.
+    showAuxToast(ic, text, 3'000'000);
     voice_notice_shown_ = true;
 #endif
 }

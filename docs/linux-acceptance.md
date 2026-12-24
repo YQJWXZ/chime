@@ -177,6 +177,15 @@ A fresh real-model Fcitx5 acceptance run after this change passed **17/17** (dic
 cold / `1.34 s` warm, cold rewrite E2E `13.60 s`, which still includes worker load and first
 prefix warmup). Unit tests verify cached prefixes match fresh full prefill within `1e-5`.
 
+### Fcitx5 < 5.1.11 status feedback (2026-12-24)
+
+On Fcitx5 5.1.7/5.1.9 the addon now shows the actual `toast_override` text (for example
+`Teh → The`, `已撤回 → teh`, or voice model/worker errors) in the input panel's aux-up row with a
+1.6 s autocorrect / 3 s error auto-hide timer, matching the IBus frontend's aux-text behavior,
+instead of showing only generic input-method info or occupying the client preedit. Fcitx5
+`>= 5.1.11` keeps the native `showCustomInputMethodInformation` toast. Both the Fcitx5 5.1.7
+(Ubuntu 24.04 container) and 5.1.25 (host) addon builds compile successfully.
+
 ## Packaging and installed-package validation (2026-12-24)
 
 The `.deb` packages were built and tested in a clean `ubuntu:24.04` container (the package

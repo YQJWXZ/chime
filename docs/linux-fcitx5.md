@@ -289,8 +289,8 @@ AltTriggerKeys=
 
 Restart Fcitx5 after changing the config. Verify the status shows `拼 (英)` after tapping Shift
 (not plain `en`); then `Teh` + Space in a non-terminal app should produce `The ` and the toast
-`Teh → The` (custom toasts need Fcitx5 >= 5.1.11; Ubuntu 24.04's 5.1.7 still applies the
-correction but shows only generic status info). The Debian package ships an example environment
+`Teh → The` (Fcitx5 >= 5.1.11 uses the native custom toast; Ubuntu 24.04's 5.1.7 shows the same
+replacement hint in the input panel's aux-up row for 1.6 s). The Debian package ships an example environment
 file, and `packaging/linux/README.md` documents the same setup.
 
 ## Known limitations
@@ -431,8 +431,9 @@ tests. Phase 6 adds packaging (`packaging/aur/PKGBUILD`, `packaging/debian/build
 the headless Fcitx5 D-Bus end-to-end suite (`make fcitx5-e2e`). The companion IBus frontend now
 shares `linux/common/src/chime_bridge.*` and has its own build, packaging, CI, and headless E2E
 coverage (`docs/linux-ibus.md`). The Fcitx5 addon supports Fcitx5 `>= 5.1.7` (Ubuntu 24.04 ships
-5.1.7); async rerank and voice/rewrite work on 5.1.7 through the main-loop polling fallback, while
-custom autocorrect toasts need Fcitx5 `>= 5.1.11`.
+5.1.7); async rerank and voice/rewrite work on 5.1.7 through the main-loop polling fallback;
+autocorrect/undo/voice-error feedback uses native custom toasts on Fcitx5 `>= 5.1.11` and
+auto-hidden aux-up notices on older releases.
 
 Remaining follow-up work:
 

@@ -76,6 +76,9 @@ private:
     void showVoiceStatus(fcitx::InputContext *ic, const std::string &text);
     void clearVoiceStatus(fcitx::InputContext *ic);
     void showVoiceError(fcitx::InputContext *ic, const std::string &text);
+    void showAuxToast(fcitx::InputContext *ic, const std::string &text,
+                      std::uint64_t durationUs = 1'600'000);
+    void clearAuxToast(fcitx::InputContext *ic);
 
     fcitx::Instance *instance_ = nullptr;
     std::unique_ptr<chime::ChimeBridge> bridge_;
@@ -83,6 +86,8 @@ private:
     fcitx::InputContext *voice_ic_ = nullptr;
     bool voice_ui_shown_ = false;
     bool voice_notice_shown_ = false;
+    fcitx::InputContext *aux_toast_ic_ = nullptr;
+    std::unique_ptr<fcitx::EventSourceTime> aux_toast_timer_;
     std::string toggle_rule_ = "both_shift";
     std::filesystem::file_time_type config_mtime_{};
     bool config_mtime_known_ = false;
