@@ -38,9 +38,12 @@ fi
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/chime-fcitx5-e2e.XXXXXX")"
 log="$tmp/fcitx5.log"
-mkdir -p "$tmp/config/fcitx5" "$tmp/data" "$tmp/home" \
+mkdir -p "$tmp/config/fcitx5" "$tmp/data/fcitx5/addon" "$tmp/data/fcitx5/inputmethod" "$tmp/home" \
     "$tmp/xdg-config/chime" "$tmp/xdg-data" "$tmp/xdg-cache" "$tmp/run" \
     "$tmp/models/voice" "$tmp/models/rewrite"
+# Make the repo's addon/input-method metadata visible without a system install.
+cp "$repo/linux/fcitx5/data/chime.conf" "$tmp/data/fcitx5/addon/chime.conf"
+cp "$repo/linux/fcitx5/data/chime-inputmethod.conf" "$tmp/data/fcitx5/inputmethod/chime.conf"
 chmod 700 "$tmp/run"
 cat > "$tmp/xdg-config/chime/config.toml" <<'EOF'
 [voice]

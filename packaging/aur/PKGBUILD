@@ -20,6 +20,9 @@ optdepends=(
 )
 provides=('chime-fcitx5')
 conflicts=('chime-fcitx5')
+# Rust static linking of the bundled SQLite C object breaks under Arch's global -flto=auto
+# (link succeeds only to leave sqlite3_* undefined at final link time).
+options=('!lto')
 source=("$pkgname::git+$url.git#branch=feat/linux-port")
 sha256sums=('SKIP')
 

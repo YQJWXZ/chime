@@ -5,6 +5,7 @@
 //! portable scalar kernels in `weights.rs`.
 
 /// Returns `true` when AVX2 and FMA can be used on this CPU.
+#[cfg(any(target_arch = "x86_64", test))]
 #[inline]
 pub(crate) fn has_avx2_fma() -> bool {
     #[cfg(target_arch = "x86_64")]

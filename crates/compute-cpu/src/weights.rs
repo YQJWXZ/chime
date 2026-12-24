@@ -6,7 +6,9 @@ use chime_tensor::load_tensor_f32;
 use rayon::prelude::*;
 use safetensors::{Dtype, SafeTensors};
 
-use crate::{ComputeError, simd};
+use crate::ComputeError;
+#[cfg(target_arch = "x86_64")]
+use crate::simd;
 
 /// A row-major linear projection `[rows, cols]` stored either densely in `f32` or as MLX
 /// affine-quantized weights unpacked once at load into one byte per element (4-bit or 8-bit)
