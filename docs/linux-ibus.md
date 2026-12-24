@@ -214,7 +214,9 @@ start, the transcript is used as a rewrite instruction for the selected text; ot
 inserted directly. Escape, focus loss, a password field, or a sub-300 ms tap commits nothing.
 Worker binaries are installed under `/usr/lib/ibus/chime/` (multiarch equivalent on Debian);
 `CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` override their paths. CPU voice is **final-only**
-(no streaming previews); there is no model downloader or settings GUI.
+(no streaming previews); there is no in-app downloader or settings GUI (use
+`packaging/linux/install-models.sh`). See [`linux-acceptance.md`](linux-acceptance.md) for measured
+CPU latency and the real-model acceptance report.
 
 ## Known limitations
 
@@ -233,11 +235,17 @@ Worker binaries are installed under `/usr/lib/ibus/chime/` (multiarch equivalent
   fallback poll while work is pending. Missing/invalid bundles fall back to Stage-1.
 - **Voice dictation and selected-text rewrite (CPU backend)** — wired into IBus through the
   shared voice host; see [Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite).
-  Model packs must be installed manually under `${XDG_DATA_HOME}/chime/models/{voice,rewrite}`
-  (no downloader or settings GUI). CPU voice output is **final-only** (no streaming `Partial`
-  preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit
-  biasing and deterministic final polish are supported). Selected-text rewrite relies on the
-  primary selection; apps that do not expose one require `CHIME_PRIMARY_SELECTION_CMD`.
+  Install packs with `packaging/linux/install-models.sh` (or copy them under
+  `${XDG_DATA_HOME}/chime/{neural,models/voice,models/rewrite}`); there is no in-app downloader
+  or settings GUI. CPU voice output is **final-only** (no streaming `Partial` preview cache,
+  `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit biasing and
+  deterministic final polish are supported). Selected-text rewrite relies on the primary selection;
+  apps that do not expose one require `CHIME_PRIMARY_SELECTION_CMD`.
+- **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H, a 2 s utterance takes
+  ~12–13 s to transcribe and selected-text rewrite takes ~65–71 s end to end on IBus. This is a
+  known performance blocker of the single-threaded CPU backend; see
+  [`docs/linux-acceptance.md`](linux-acceptance.md). Real-model headless acceptance passes 14 IBus
+  checks (voice, rerank, rewrite, cancellation).
 - **Linux host coverage**: the IBus frontend is tested headlessly against IBus D-Bus; real
   desktop re-testing across GNOME/Wayland/X11 and GTK/Qt apps is still recommended (see checklist).
 

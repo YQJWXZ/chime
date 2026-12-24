@@ -351,8 +351,15 @@ refactor(compute): introduce model-level compute backend trait and CPU reference
   voice host in both Fcitx5 and IBus (`chime_voice_host.{hpp,cpp}`), bundled
   `chime-voice-worker` / `chime-rewrite-worker` binaries, configurable `[voice] linux_hotkey`,
   status preedit/toast, primary-selection rewrite, and isolated fake-worker E2E coverage.
+- [x] Real-model headless acceptance on the full dictionary and real rerank/voice/rewrite packs:
+  Fcitx5 17/17 and IBus 14/14 checks pass (`docs/linux-acceptance.md`, `linux/acceptance/`),
+  including async reranker UI refresh, cold/warm dictation, selected-text rewrite, and Escape
+  cancellation. Measured latencies on a Ryzen 7 4800H are a current usability blocker (~12 s for a
+  2 s utterance; ~65–86 s for rewrite) and remain a parity/performance follow-up.
+- [ ] Interactive desktop validation with a newly installed package, real microphone, and focused
+  GTK/Qt/Electron/terminal apps on Wayland and X11 (manual checklist in `docs/linux-acceptance.md`).
 - [ ] CPU/streaming voice parity follow-ups (streaming preview cache, `BI-12L` rescuer, neural
-  Pass-2 delivery) and real-model desktop validation.
+  Pass-2 delivery), real-model latency optimization, and real-model desktop validation.
 - Gate behind feature flags; disable cleanly on unsupported platforms.
 - Evaluate using existing `benchmarks/` and `chime replay-gate` where portable.
 

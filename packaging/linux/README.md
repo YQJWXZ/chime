@@ -193,9 +193,19 @@ Runtime requirements:
   `config.json`, tokenizer files, and `model.safetensors` (override with
   `CHIME_REWRITE_MODEL_DIR`).
 
-There is no model downloader or settings GUI yet: copy model packs manually and edit
-`config.toml`. CPU voice output is final-only (no streaming preview). Fcitx5 wake delivery
-requires Fcitx5 `>= 5.1.9`.
+Install all runtime model packs with the helper script, then edit `config.toml` to enable
+`[voice]`:
+
+```bash
+packaging/linux/install-models.sh                # rerank + voice + rewrite
+packaging/linux/install-models.sh --set voice    # one pack: rerank|voice|rewrite
+```
+
+There is no in-app downloader or settings GUI yet. CPU voice output is final-only (no streaming
+preview). Fcitx5 wake delivery requires Fcitx5 `>= 5.1.9`. The current single-threaded CPU backend
+is slow on laptop CPUs (about 12 s for a 2 s utterance and 65–86 s for a selected-text rewrite on a
+Ryzen 7 4800H); see [`docs/linux-acceptance.md`](../../docs/linux-acceptance.md) for the real-model
+acceptance report and the manual desktop checklist.
 
 ## Verification
 
@@ -223,7 +233,8 @@ requires Fcitx5 `>= 5.1.9`.
   and shared voice transcript-polish pipeline. CPU voice worker output is final-only with
   decoding-time hotword trie logit biasing (no streaming preview cache, `BI-12L` rescuer, or
   neural Pass-2). Both frontends wire hold-to-talk dictation and selected-text voice rewrite
-  through the shared voice host; model packs are installed manually (no downloader/settings UI).
+  through the shared voice host; install packs with `packaging/linux/install-models.sh` (no in-app
+  downloader/settings UI).
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per
   session. Real desktop verification on GNOME/Wayland/X11 and GTK/Qt apps is still recommended.
 - No custom Chime candidate window on Linux: the host panel renders preedit/candidates; the 5×5

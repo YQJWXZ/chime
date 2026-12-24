@@ -314,13 +314,19 @@ file, and `packaging/linux/README.md` documents the same setup.
   thread; keystrokes remain on the Stage-1 path while a batch runs.
 - **Voice dictation and selected-text rewrite (CPU backend)**: frontends now wire hold-to-talk
   voice dictation and primary-selection rewrite through the shared Linux voice host and bundled
-  `chime-voice-worker` / `chime-rewrite-worker` binaries. Voice/rewrite model packs must be
-  installed manually under `${XDG_DATA_HOME:-~/.local/share}/chime/models/{voice,rewrite}` (there
-  is no model downloader or settings GUI). CPU voice output is **final-only** (no streaming
-  `Partial` preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie
-  logit biasing and the shared deterministic final polish pipeline are supported). Selected-text
+  `chime-voice-worker` / `chime-rewrite-worker` binaries. Install the rerank, voice, and rewrite
+  packs with `packaging/linux/install-models.sh` (or copy them under
+  `${XDG_DATA_HOME:-~/.local/share}/chime/{neural,models/voice,models/rewrite}`); there is no
+  in-app downloader or settings GUI. CPU voice output is **final-only** (no streaming `Partial`
+  preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit
+  biasing and the shared deterministic final polish pipeline are supported). Selected-text
   rewrite relies on the X11/Wayland primary selection; apps that do not expose a selection there
   require `CHIME_PRIMARY_SELECTION_CMD`. Voice wake delivery requires Fcitx5 `>= 5.1.9`.
+- **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H, the standard 0.6B
+  voice pack takes ~12 s to transcribe a 2 s utterance and selected-text rewrite takes ~65–86 s
+  end to end (see [`docs/linux-acceptance.md`](linux-acceptance.md)). This is a known performance
+  blocker of the single-threaded CPU backend, not a correctness failure; real-model headless
+  acceptance passes 17 checks on Fcitx5 and 14 on IBus.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact
