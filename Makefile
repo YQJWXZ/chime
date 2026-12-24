@@ -579,7 +579,7 @@ ibus-install:
 		echo "WARNING: dist/core.imedict is missing; Chime will use the tiny built-in test lexicon." >&2; \
 		echo "         Run 'make build-core-dict' or extract core.imedict from a release app zip." >&2; \
 	else \
-		install -Dm644 "$(CORE_DICT)" "$(DESTDIR)$(IBUS_PREFIX)/share/chime/core.imedict"; \
+		install -Dm644 "$(CORE_DICT)" "$(DESTDIR)$(IBUS_PREFIX)/share/ibus/chime/core.imedict"; \
 	fi
 	@DESTDIR="$(DESTDIR)" cmake --install "$(CURDIR)/linux/ibus/build"
 

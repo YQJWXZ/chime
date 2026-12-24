@@ -26,12 +26,14 @@ simultaneously).
 | IBus | `/usr/lib/ibus/chime/chime-voice-worker` | Shared portable CPU voice worker (IBus package copy) |
 | IBus | `/usr/lib/ibus/chime/chime-rewrite-worker` | Shared portable CPU rewrite worker (IBus package copy) |
 | IBus | `/usr/share/ibus/component/chime.xml` | IBus component registration with absolute engine path |
-| Shared | `/usr/share/chime/core.imedict` | Full offline Chinese lexicon |
+| Fcitx5 | `/usr/share/chime/core.imedict` | Full offline Chinese lexicon (Fcitx5 copy) |
+| IBus | `/usr/share/ibus/chime/core.imedict` | Full offline Chinese lexicon (IBus copy) |
 | Shared | `/usr/share/doc/<package>/` | Host docs, license, example environment file |
 
 The two frontends install separate copies of the worker binaries under their own `lib` directory
-so the `.deb`/AUR packages do not conflict when both are installed. Each binary has the compiled
-path baked in; `CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` override it if needed.
+and separate copies of `core.imedict` (`/usr/share/chime/` vs `/usr/share/ibus/chime/`) so the
+`.deb`/AUR packages do not conflict when both are installed. Each binary has the compiled path
+baked in; `CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` override it if needed.
 
 ## Install options
 
@@ -204,10 +206,11 @@ packaging/linux/install-models.sh --set voice    # one pack: rerank|voice|rewrit
 There is no in-app downloader or settings GUI yet. CPU voice output is final-only (no streaming
 preview). Fcitx5 wake delivery uses `EventDispatcher` on Fcitx5 `>= 5.1.9`; on older builds
 (Ubuntu 24.04 ships 5.1.7) the addon uses a 25 ms main-loop polling fallback only while async
-work is active. The current single-threaded CPU backend
-is slow on laptop CPUs (about 12 s for a 2 s utterance and 65–86 s for a selected-text rewrite on a
-Ryzen 7 4800H); see [`docs/linux-acceptance.md`](../../docs/linux-acceptance.md) for the real-model
-acceptance report and the manual desktop checklist.
+work is active. The portable CPU backend uses runtime-dispatched AVX2/FMA kernels (with a scalar
+fallback), rayon row parallelism, and batched prefill/audio decoding; on a Ryzen 7 4800H release
+build a ~2 s utterance transcribes in ~1.4–1.6 s and selected-text rewrite takes ~11–13 s end to
+end. See [`docs/linux-acceptance.md`](../../docs/linux-acceptance.md) for the real-model
+acceptance report, packaging checks, and the manual desktop checklist.
 
 ## Verification
 
@@ -238,7 +241,9 @@ acceptance report and the manual desktop checklist.
   through the shared voice host; install packs with `packaging/linux/install-models.sh` (no in-app
   downloader/settings UI).
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per
-  session. Real desktop verification on GNOME/Wayland/X11 and GTK/Qt apps is still recommended.
+  session. `.deb` co-install, installed-package real-model suites, and a GTK3 X11 smoke test are
+  verified in [`docs/linux-acceptance.md`](../../docs/linux-acceptance.md); physical GNOME/Wayland
+  and Qt/Electron testing is still recommended.
 - No custom Chime candidate window on Linux: the host panel renders preedit/candidates; the 5×5
   grid is approximated as five 1×5 rows (one row per page, labels `1`–`5`), with clicks/digits
   mapping to the visible row cell.

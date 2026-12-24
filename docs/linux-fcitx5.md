@@ -436,11 +436,10 @@ custom autocorrect toasts need Fcitx5 `>= 5.1.11`.
 
 Remaining follow-up work:
 
-- Further CPU rerank tuning on full-size bundles (safe-Rust weight repacking, the prefix KV cache,
-  async debouncing, and a full-size benchmark example are now in place; CPU scores still run on
-  one worker thread).
-- Real-desktop verification of the IBus host (stock Ubuntu/GNOME, Wayland/X11, Qt apps); see
-  [`docs/linux-ibus.md`](linux-ibus.md).
-- Linux frontend integration for voice/rewrite UI and CPU/streaming voice parity follow-ups (ADR
-  Phase 5; the CPU rewrite model/worker, shared voice deterministic pipeline, portable CPU
-  Qwen3-ASR engine, and portable voice worker + FFI protocol path are now available).
+- Physical-desktop verification on stock Ubuntu/GNOME Wayland, Qt/Electron apps, and a real
+  microphone (clean Ubuntu 24.04 `.deb` build/co-install, installed-package fake and real-model
+  suites, and a real GTK3 X11 smoke test are verified; see
+  [`docs/linux-acceptance.md`](linux-acceptance.md)).
+- CPU/streaming voice parity follow-ups (live preview cache, `BI-12L` rescuer, neural Pass-2
+  delivery); the voice/rewrite frontend integration, portable CPU workers, and optimized AVX2 /
+  rayon CPU backend are now available.

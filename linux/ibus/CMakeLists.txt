@@ -67,7 +67,7 @@ target_link_libraries(chime-ibus-engine PRIVATE
     Threads::Threads
     chime_ffi)
 target_compile_options(chime-ibus-engine PRIVATE -Wall -Wextra)
-set(CHIME_DEFAULT_RESOURCES_DIR "${CMAKE_INSTALL_PREFIX}/share/chime")
+set(CHIME_DEFAULT_RESOURCES_DIR "${CMAKE_INSTALL_PREFIX}/share/ibus/chime")
 set(CHIME_VOICE_WORKER_INSTALL_PATH
     "${CMAKE_INSTALL_PREFIX}/${CHIME_WORKER_INSTALL_DIR}/chime-voice-worker")
 set(CHIME_REWRITE_WORKER_INSTALL_PATH
@@ -98,5 +98,5 @@ install(PROGRAMS "${CHIME_VOICE_WORKER_BIN}" "${CHIME_REWRITE_WORKER_BIN}"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/chime.xml"
         DESTINATION "share/ibus/component")
 install(FILES "${CHIME_ROOT}/dist/core.imedict"
-        DESTINATION "share/chime"
+        DESTINATION "share/ibus/chime"
         OPTIONAL)

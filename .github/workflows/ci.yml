@@ -95,6 +95,20 @@ jobs:
       - name: Build Debian package
         run: make linux-deb
 
+      - name: Upload Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chime-fcitx5-deb
+          path: dist/packages/chime-fcitx5_*.deb
+
+      - name: Install Debian package and smoke-test installed addon
+        run: |
+          sudo apt-get install -y --no-install-recommends ./dist/packages/chime-fcitx5_*.deb
+          test -f /usr/share/chime/core.imedict
+          CHIME_E2E_RESOURCES_DIR=/usr/share/chime \
+          CHIME_FCITX5_ADDON_DIR=/usr/lib/x86_64-linux-gnu/fcitx5 \
+            dbus-run-session -- linux/fcitx5/tests/run_fcitx_e2e.sh
+
   linux-ibus:
     runs-on: ubuntu-24.04
     steps:
@@ -125,3 +139,49 @@ jobs:
 
       - name: Build IBus Debian package
         run: make linux-ibus-deb
+
+      - name: Upload IBus Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chime-ibus-deb
+          path: dist/packages/chime-ibus_*.deb
+
+      - name: Install IBus Debian package and smoke-test installed engine
+        run: |
+          sudo apt-get install -y --no-install-recommends ./dist/packages/chime-ibus_*.deb
+          test -f /usr/share/ibus/chime/core.imedict
+          CHIME_E2E_RESOURCES_DIR=/usr/share/ibus/chime \
+          CHIME_IBUS_ENGINE=/usr/lib/x86_64-linux-gnu/ibus/chime-ibus-engine \
+            dbus-run-session -- linux/ibus/tests/run_ibus_e2e.sh
+
+  linux-debs-coinstall:
+    runs-on: ubuntu-24.04
+    needs: [linux-fcitx5, linux-ibus]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Install both Debian packages together
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            fcitx5 fcitx5-chinese-addons ibus dbus
+          sudo apt-get install -y --no-install-recommends \
+            ./artifacts/chime-fcitx5-deb/chime-fcitx5_*.deb \
+            ./artifacts/chime-ibus-deb/chime-ibus_*.deb
+
+      - name: Verify installed package layout
+        run: |
+          test -f /usr/lib/x86_64-linux-gnu/fcitx5/libchime-fcitx5.so
+          test -x /usr/lib/x86_64-linux-gnu/fcitx5/chime/chime-voice-worker
+          test -x /usr/lib/x86_64-linux-gnu/fcitx5/chime/chime-rewrite-worker
+          test -f /usr/share/chime/core.imedict
+          test -x /usr/lib/x86_64-linux-gnu/ibus/chime-ibus-engine
+          test -x /usr/lib/x86_64-linux-gnu/ibus/chime/chime-voice-worker
+          test -x /usr/lib/x86_64-linux-gnu/ibus/chime/chime-rewrite-worker
+          test -f /usr/share/ibus/chime/core.imedict
+          test -f /usr/share/ibus/component/chime.xml
+          grep -q '<exec>/usr/lib/x86_64-linux-gnu/ibus/chime-ibus-engine</exec>' /usr/share/ibus/component/chime.xml
+          dpkg -s chime-fcitx5 | grep -q 'Status: install ok installed'
+          dpkg -s chime-ibus | grep -q 'Status: install ok installed'

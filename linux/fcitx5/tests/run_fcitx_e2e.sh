@@ -11,7 +11,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$script_dir/../../.." && pwd)"
 resources_dir="${CHIME_E2E_RESOURCES_DIR:-$repo/dist}"
-addon_build="$repo/linux/fcitx5/build"
+addon_build="${CHIME_FCITX5_ADDON_DIR:-$repo/linux/fcitx5/build}"
 
 if [ ! -f "$resources_dir/core.imedict" ]; then
     echo "ERROR: $resources_dir/core.imedict is missing." >&2
@@ -20,7 +20,7 @@ if [ ! -f "$resources_dir/core.imedict" ]; then
     exit 2
 fi
 if [ ! -f "$addon_build/libchime-fcitx5.so" ]; then
-    echo "ERROR: $addon_build/libchime-fcitx5.so is missing; run 'make fcitx5-build' first." >&2
+    echo "ERROR: $addon_build/libchime-fcitx5.so is missing; run 'make fcitx5-build' first or set CHIME_FCITX5_ADDON_DIR." >&2
     exit 2
 fi
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then

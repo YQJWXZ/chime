@@ -21,7 +21,7 @@ if [ "$frontend" != "fcitx5" ] && [ "$frontend" != "ibus" ]; then
 fi
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 resources_dir="${CHIME_E2E_RESOURCES_DIR:-$repo/dist}"
-addon_build="$repo/linux/fcitx5/build"
+addon_build="${CHIME_FCITX5_ADDON_DIR:-$repo/linux/fcitx5/build}"
 ibus_engine="${CHIME_IBUS_ENGINE:-$repo/linux/ibus/build/chime-ibus-engine}"
 voice_worker="${CHIME_VOICE_WORKER:-$repo/target/release/chime-voice-worker}"
 rewrite_worker="${CHIME_REWRITE_WORKER:-$repo/target/release/chime-rewrite-worker}"
@@ -94,7 +94,7 @@ trap cleanup EXIT
 
 if [ "$frontend" = "fcitx5" ]; then
     if [ ! -f "$addon_build/libchime-fcitx5.so" ]; then
-        echo "ERROR: run 'make fcitx5-build' first" >&2; exit 2
+        echo "ERROR: $addon_build/libchime-fcitx5.so is missing; run 'make fcitx5-build' first or set CHIME_FCITX5_ADDON_DIR" >&2; exit 2
     fi
     cat > "$tmp/fcitx-config/fcitx5/config" <<'EOF'
 [Hotkey]

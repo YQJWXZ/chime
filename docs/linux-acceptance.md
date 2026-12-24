@@ -156,6 +156,47 @@ rewrite `11.20–13.30 s` across runs) and IBus **14/14 checks passed**. Results
 greedy/sampling-dependent where noted; this optimization improves latency without changing the
 portable CPU capability boundary (final-only voice output, no in-app model downloader).
 
+## Packaging and installed-package validation (2026-12-24)
+
+The `.deb` packages were built and tested in a clean `ubuntu:24.04` container (the package
+target; Fcitx5 5.1.7, IBus 1.5.29, CMake 3.28, GCC 13, Rust 1.100) using the repository's
+`packaging/debian/build-deb.sh` and `packaging/debian/build-ibus-deb.sh` scripts. Both packages
+build as `chime-fcitx5_0.43.1-1_amd64.deb` and `chime-ibus_0.43.1-1_amd64.deb`.
+
+### Co-install conflict fixed
+
+Both packages previously shipped `/usr/share/chime/core.imedict`, so installing both together
+would conflict on the shared file. The IBus package now installs its lexicon and default resource
+directory at `/usr/share/ibus/chime/core.imedict`; Fcitx5 keeps `/usr/share/chime/core.imedict`.
+The packages now have no overlapping files and install together in one `apt-get install` command:
+
+```bash
+sudo apt-get install -y ./dist/packages/chime-fcitx5_*.deb ./dist/packages/chime-ibus_*.deb
+```
+
+### Validation performed on the installed packages
+
+- Installed file layout, permissions, metadata, and `chime.xml` absolute engine path checked with
+  `dpkg -L` / `dpkg -s`; no file-overlap between the two packages.
+- Headless fake-worker suites run against the installed `/usr` addon/engine and installed worker
+  paths (no build-tree addon):
+  - Fcitx5: **35/35 checks passed**.
+  - IBus: **41/41 checks passed**.
+- Real-model suites run against the installed `/usr` addon/engine, installed worker binaries, and
+  `/usr/share/.../core.imedict`:
+  - Fcitx5: **17/17 checks passed**; dictation `1.54 s` cold / `1.73 s` warm; rewrite `12.43 s`.
+  - IBus: **14/14 checks passed**; dictation `1.33 s` cold / `1.41 s` warm; rewrite `12.57 s`.
+- Real GTK3 application smoke test (Gtk.Entry in a real GTK window under Xvfb/X11 + openbox,
+  driven by `xdotool`; not the synthetic D-Bus input context):
+  - Installed Fcitx5 addon: typing `nihao` + Space committed `你好`; holding Right Ctrl with
+    replayed PCM committed `今天下午三点开会。`; with a primary selection, the same hold-to-talk
+    rewrite committed `这个方案我暂时认为不够成熟，建议我们进行更深入的评估和调整。`
+  - Installed IBus engine: typing `nihao` + Space committed `你好`.
+- Both `.deb` scripts and the installed-package smoke path are now exercised in
+  `.github/workflows/ci.yml` (each frontend installs its `.deb` and runs the fake suite against
+  the installed addon/engine; a third job co-installs both packages). The same commands were
+  replicated manually in the Ubuntu 24.04 container above.
+
 ## Findings and follow-ups
 
 1. **CPU voice/rewrite latency is materially reduced, but remains heavier than Apple Silicon MLX.**
@@ -164,13 +205,13 @@ portable CPU capability boundary (final-only voice output, no in-app model downl
      external optimized kernel backend), and/or smaller/quantized rewrite models. Low-core-count
      hosts without AVX2/FMA fall back to portable scalar kernels and will be slower.
 
-2. **Interactive real-desktop verification still needs a rebuilt/installed system package.**
-   - On this host the running desktop Fcitx5 uses an older installed
-     `/usr/lib/fcitx5/libchime-fcitx5.so` that predates the voice host wiring; the automated
-     real-model suite therefore ran isolated sessions against the build-tree addon and worker
-     binaries.
-   - Next: install the newly built `.deb` / AUR package and manually test GTK, Qt, Electron, and
-     terminal apps on Wayland and X11 with a real microphone.
+2. **Installed-package automation is covered; physical Wayland desktop and real-microphone
+   checks remain manual.**
+   - Automated verification now covers clean Ubuntu 24.04 package build, co-install, installed
+     addon/engine fake and real-model suites, and a GTK3 application on X11 (Xvfb).
+   - Still to check on physical desktops: GNOME/KDE Wayland with Fcitx5 and IBus, Qt/Electron and
+     terminal apps, real PipeWire/ALSA microphone capture, desktop shortcut conflicts, and
+     long-session memory/CPU behavior.
 
 3. **Model installation is now scripted** (`packaging/linux/install-models.sh`), but there is still
    no settings GUI or in-app downloader. Rewrite requires the ~956 MB `Qwen3-1.7B-4bit` Hugging
@@ -179,10 +220,16 @@ portable CPU capability boundary (final-only voice output, no in-app model downl
 4. **Known CPU voice limitations remain**: final-only output (no streaming `Partial` preview),
    no `BI-12L` rescuer, no neural Pass-2 delivery.
 
-## Manual desktop checklist (still required)
+## Manual desktop checklist (remaining physical-desktop checks)
 
-- [ ] Install new package, restart Fcitx5/IBus, confirm Chime selected.
-- [ ] Confirm real `core.imedict` candidate quality and paging in a focused app.
+- [x] Build both `.deb` packages on Ubuntu 24.04, co-install them, and verify installed files and
+      `chime.xml` engine path (clean container).
+- [x] Installed addon/engine fake and real-model headless acceptance (Fcitx5 35/35 + 17/17, IBus
+      41/41 + 14/14).
+- [x] Real GTK3 entry smoke test under X11 (Xvfb): Fcitx5 Pinyin, dictation, and rewrite; IBus
+      Pinyin.
+- [ ] Install on a physical desktop, restart Fcitx5/IBus, confirm Chime selected.
+- [ ] Confirm real `core.imedict` candidate quality and paging in a focused app on Wayland.
 - [ ] Reranker enabled: candidate ordering changes asynchronously for a longer input.
 - [ ] Voice dictation with a real microphone (PipeWire/Pulse and ALSA fallback), holding 2–3 s,
       status preedit visible, final text committed at cursor.
@@ -191,4 +238,4 @@ portable CPU capability boundary (final-only voice output, no in-app model downl
 - [ ] Cancel with Escape, switch focus mid-recording, and enter a password field (secure input).
 - [ ] Failure cases: missing microphone, missing/invalid model pack, worker exit/timeout, hotkey
       conflict with desktop shortcuts.
-- [ ] Repeat on both Fcitx5 and IBus, on Wayland and X11, and check memory/CPU during a session.
+- [ ] Check Qt/Electron/terminal apps, Wayland vs X11, and memory/CPU during a longer session.

@@ -28,7 +28,7 @@ and [Known limitations](#known-limitations). For the Fcitx5 frontend see
 | Shared voice host | `linux/common/src/chime_voice_host.{hpp,cpp}` | Hold-to-talk microphone capture, `chime_voice_*` session orchestration, primary-selection rewrite worker client (used by both Fcitx5 and IBus) |
 | Tests | `linux/ibus/tests/chime_ibus_test.cpp`, `ibus_e2e_test.py` | Unit test (`ctest`) + isolated IBus D-Bus end-to-end suite |
 
-The engine loads `core.imedict` from `$CHIME_RESOURCES_DIR`, `<prefix>/share/chime`, or
+The engine loads `core.imedict` from `$CHIME_RESOURCES_DIR`, `<prefix>/share/ibus/chime`, or
 `$XDG_DATA_HOME/chime` (default `~/.local/share/chime`). Configuration lives in
 `$XDG_CONFIG_HOME/chime/config.toml` (`~/.config/chime/config.toml`).
 
@@ -107,7 +107,7 @@ With `IBUS_PREFIX=/usr` on Arch:
 | `/usr/lib/ibus/chime/chime-voice-worker` | Portable CPU voice worker (multiarch equivalent under `lib/<triplet>/ibus/chime/`) |
 | `/usr/lib/ibus/chime/chime-rewrite-worker` | Portable CPU rewrite worker (NDJSON over stdin/stdout) |
 | `/usr/share/ibus/component/chime.xml` | IBus component registration; `exec` points at the installed engine |
-| `/usr/share/chime/core.imedict` | Full offline Chinese lexicon (optional but strongly recommended) |
+| `/usr/share/ibus/chime/core.imedict` | Full offline Chinese lexicon (optional but strongly recommended) |
 | `/usr/share/doc/chime-ibus/` | Docs, license, notice |
 
 Override the engine directory with
@@ -230,8 +230,8 @@ CPU latency and the real-model acceptance report.
   `replace_prev_chars`.
 - **Optional CPU neural rerank**: same as the Fcitx5 host. A compatible text bundle
   (`config.json`, `vocab.json`, `model.safetensors`) in `$XDG_DATA_HOME/chime/neural/` (or
-  `<resources>/neural/`) enables the single-thread pure-Rust worker with prefix KV cache and
-  60 ms/200 ms typing debounce. Results are delivered via GLib idle/wake polling plus a 100 ms
+  `<resources>/neural/`) enables the background pure-Rust worker (parallel AVX2/scalar kernels)
+  with prefix KV cache and 60 ms/200 ms typing debounce. Results are delivered via GLib idle/wake polling plus a 100 ms
   fallback poll while work is pending. Missing/invalid bundles fall back to Stage-1.
 - **Voice dictation and selected-text rewrite (CPU backend)** — wired into IBus through the
   shared voice host; see [Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite).
@@ -299,7 +299,7 @@ After installing on a real desktop, verify:
   to a custom prefix, set `IBUS_COMPONENT_PATH` to its component directory, or copy the XML into
   a default IBus component directory. Run `ibus restart` after changes.
 - **Engine starts but candidates are poor**: `dist/core.imedict` was not installed; check where
-  `core.imedict` is present (`$CHIME_RESOURCES_DIR`, `<prefix>/share/chime`, or
+  `core.imedict` is present (`$CHIME_RESOURCES_DIR`, `<prefix>/share/ibus/chime`, or
   `$XDG_DATA_HOME/chime`).
 - **`cmake` cannot find `ibus-1.0`**: install `libibus-1.0-dev` (Debian/Ubuntu) or `libibus` +
   `pkgconf` (Arch).
@@ -322,6 +322,7 @@ This completes the second Linux host planned in
 (`linux/common/src/chime_voice_host.{hpp,cpp}`). Both IBus and Fcitx5 now wire hold-to-talk voice
 dictation and primary-selection rewrite through bundled `chime-voice-worker` /
 `chime-rewrite-worker` binaries (Phase 5 frontend integration). Remaining Linux follow-ups are
-community desktop testing (GNOME/Wayland and Qt apps), optional CPU rerank tuning on full-size
-models, real voice/rewrite model validation, and CPU/streaming voice parity (live preview cache,
-`BI-12L` rescuer, neural Pass-2 delivery).
+community physical-desktop testing (GNOME/Wayland, Qt/Electron apps, real microphone), and
+CPU/streaming voice parity (live preview cache, `BI-12L` rescuer, neural Pass-2 delivery). The
+`.deb` packages, installed-package suites, and a real GTK3 X11 smoke test are verified; see
+[`docs/linux-acceptance.md`](linux-acceptance.md).
