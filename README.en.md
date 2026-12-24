@@ -291,6 +291,9 @@ make settings-build && sudo make settings-install # optional: chime-settings con
 - **Offline voice dictation & selected-text rewrite**: hold Right Ctrl to dictate (switch hotkey,
   hold/hybrid/toggle, live streaming `Partial` preview, output style, idle unload on the Voice
   page); speak an instruction over a selection to rewrite it.
+- **Interface language**: the settings window ships with Simplified Chinese and English (pick it
+  under Interface language on the General page, or follow the system
+  `LANGUAGE`/`LC_ALL`/`LANG`); switching applies immediately and is stored in `~/.config/chime/ui.json`.
 - **One-click model download**: the `chime-settings` Models page fetches the CPU neural reranker,
   `Qwen3-ASR 0.6B` voice pack, and `Qwen3-1.7B-4bit` rewrite LoRA from GitHub Releases / Hugging
   Face, verifies SHA-256, and installs them (or use `packaging/linux/install-models.sh`).

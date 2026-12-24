@@ -4,6 +4,7 @@
 #include <string>
 
 #include "download.hpp"
+#include "i18n.hpp"
 #include "json.hpp"
 #include "model_status.hpp"
 
@@ -86,6 +87,59 @@ int main() {
         }
     }
     std::filesystem::remove_all(root);
+
+    // Every UI string has non-empty Chinese and English translations.
+    bool allTranslated = true;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(chime::settings::Str::Count); ++i) {
+        const auto id = static_cast<chime::settings::Str>(i);
+        const char *zh = chime::settings::tr(chime::settings::Language::ZhCn, id);
+        const char *en = chime::settings::tr(chime::settings::Language::En, id);
+        if (zh == nullptr || *zh == '\0' || en == nullptr || *en == '\0') {
+            allTranslated = false;
+        }
+    }
+    check(allTranslated, "every Str has zh_CN and en text");
+
+    // Locale + preference resolution.
+    using chime::settings::Language;
+    check(chime::settings::languageFromPreference("auto", "zh_CN.UTF-8") == Language::ZhCn,
+          "auto + zh_CN locale selects Chinese");
+    check(chime::settings::languageFromPreference("auto", "en_US.UTF-8") == Language::En,
+          "auto + en_US locale selects English");
+    check(chime::settings::languageFromPreference("auto", "") == Language::En,
+          "auto + empty locale selects English");
+    check(chime::settings::languageFromPreference("en", "zh_CN.UTF-8") == Language::En,
+          "explicit en overrides zh locale");
+    check(chime::settings::languageFromPreference("zh_CN", "en_US.UTF-8") == Language::ZhCn,
+          "explicit zh_CN overrides en locale");
+    check(chime::settings::normalizeLanguagePreference("fr") == "auto",
+          "unknown preference normalizes to auto");
+
+    // English/Chinese placeholders and pack names.
+    check(chime::settings::tf(Language::En, chime::settings::Str::PhaseDownloading,
+                              {"Neural reranker", "1", "2"}) == "Downloading Neural reranker (1/2)",
+          "English placeholder substitution");
+    check(chime::settings::tf(Language::ZhCn, chime::settings::Str::PhaseDownloading,
+                              {"神经重排模型", "1", "2"}) == "正在下载 神经重排模型 (1/2)",
+          "Chinese placeholder substitution");
+    check(std::string(chime::settings::packDisplayName(Language::En, "voice")) ==
+              "Voice dictation (Qwen3-ASR 0.6B)",
+          "English pack display name");
+
+    // ui.json language preference round trip.
+    const auto uiRoot = std::filesystem::temp_directory_path() / "chime-settings-ui-test";
+    std::filesystem::remove_all(uiRoot);
+    check(chime::settings::loadLanguagePreference(uiRoot) == "auto",
+          "missing ui.json defaults to auto");
+    check(chime::settings::saveLanguagePreference(uiRoot, "en"),
+          "saveLanguagePreference writes ui.json");
+    check(chime::settings::loadLanguagePreference(uiRoot) == "en",
+          "language preference round-trips");
+    check(chime::settings::saveLanguagePreference(uiRoot, "bogus"),
+          "saveLanguagePreference normalizes unknown values");
+    check(chime::settings::loadLanguagePreference(uiRoot) == "auto",
+          "normalized preference persisted as auto");
+    std::filesystem::remove_all(uiRoot);
 
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

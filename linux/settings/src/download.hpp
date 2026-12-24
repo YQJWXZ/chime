@@ -5,6 +5,8 @@
 #include <functional>
 #include <string>
 
+#include "i18n.hpp"
+
 namespace chime::settings {
 
 /// Progress report forwarded from the background download thread to the UI.
@@ -24,7 +26,7 @@ struct DownloadProgress {
 /// Progress callback invoked on the download worker thread.
 using DownloadProgressFn = std::function<void(const DownloadProgress &)>;
 
-/// Completion callback: `ok` false carries a user-facing Chinese error message.
+/// Completion callback: `ok` false carries a user-facing error message in the requested language.
 using DownloadDone = std::function<void(const std::string &packId, bool ok, const std::string &message)>;
 
 /// Computes the lowercase hex SHA-256 digest of a file.
@@ -32,8 +34,9 @@ bool sha256FileHex(const std::filesystem::path &path, std::string &hex, std::str
 
 /// Downloads and installs one optional model pack (`rerank`, `voice`, or `rewrite`) into
 /// `dataDir`. Blocks the calling thread; call from a worker thread. `progress` and `done` are
-/// invoked on the worker thread.
+/// invoked on the worker thread. `lang` selects the language of phases and error messages.
 void downloadPackAsync(const std::string &packId, const std::filesystem::path &dataDir,
-                       const std::string &proxy, DownloadProgressFn progress, DownloadDone done);
+                       const std::string &proxy, Language lang, DownloadProgressFn progress,
+                       DownloadDone done);
 
 } // namespace chime::settings

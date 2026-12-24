@@ -45,6 +45,7 @@ set_target_properties(chime_ffi PROPERTIES
 add_executable(chime-settings
     src/main.cpp
     "${CHIME_ROOT}/linux/common/src/json.cpp"
+    src/i18n.cpp
     src/model_status.cpp
     src/download.cpp)
 add_dependencies(chime-settings chime_settings_ffi_cargo)
@@ -64,6 +65,7 @@ enable_testing()
 add_executable(chime-settings-test
     tests/settings_test.cpp
     "${CHIME_ROOT}/linux/common/src/json.cpp"
+    src/i18n.cpp
     src/model_status.cpp
     src/download.cpp)
 target_include_directories(chime-settings-test PRIVATE

@@ -11,6 +11,12 @@ restarting Fcitx5/IBus (the voice host re-reads `[voice]` on the next dictation 
 
 ## What it edits
 
+- **语言 / Language** — the whole window is available in Simplified Chinese and English. The
+  **Interface language** dropdown on the first page offers *Follow system* (resolved from
+  `LANGUAGE` / `LC_ALL` / `LC_MESSAGES` / `LANG`, Chinese for `zh*`, English otherwise),
+  *简体中文*, and *English*. Switching rebuilds the window immediately and persists the choice
+  in `$XDG_CONFIG_HOME/chime/ui.json` (`{"language":"auto"|"zh_CN"|"en"}`), separate from
+  `config.toml`.
 - **通用 (General)** — Pinyin scheme (Full / Xiaohe / Ziranma / Microsoft Shuangpin), Pangu
   spacing, Chinese punctuation, candidate page size (3–9), Chinese/English toggle key, variant
   normalization, CPU neural reranking, Emoji/Kaomoji suggestions, training-sample recording.

@@ -12,13 +12,18 @@
 
 #include "chime_ffi.h"
 #include "download.hpp"
+#include "i18n.hpp"
 #include "json.hpp"
 #include "model_status.hpp"
 
 namespace {
 
 using chime::json::Value;
+using chime::settings::Language;
 using chime::settings::ModelPack;
+using chime::settings::Str;
+using chime::settings::tr;
+using chime::settings::tf;
 
 struct AppState;
 
@@ -41,7 +46,14 @@ struct AppState {
     Value config;
     bool configLoaded = false;
     std::filesystem::path dataDir;
+    std::filesystem::path configDir;
     std::string proxy;
+    Language lang = Language::ZhCn;
+    std::string langPreference = "auto";
+    bool rebuildScheduled = false;
+    std::string currentPage = "general";
+
+    ComboBinding language;
 
     ComboBinding scheme;
     ComboBinding englishToggle;
@@ -163,6 +175,8 @@ GtkWidget *makeEntryRow(const char *title, const std::string &text) {
 GtkWidget *makeComboRow(const char *title, const char *subtitle,
                         const std::vector<std::pair<std::string, std::string>> &options,
                         const std::string &current, ComboBinding *binding) {
+    binding->values.clear();
+    binding->row = nullptr;
     GtkWidget *row = adw_combo_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
     if (subtitle != nullptr && *subtitle != '\0') {
@@ -206,11 +220,13 @@ void refreshPackRow(AppState *state, const ModelPack &pack) {
     const PackWidgets &widgets = it->second;
     const bool busy = state->downloading.count(pack.id) > 0;
     const std::string status =
-        (pack.installed ? "已安装 · " : "未安装 · ") + pack.targetDir.string();
+        std::string(tr(state->lang, pack.installed ? Str::PackStatusInstalled : Str::PackStatusNotInstalled)) +
+        " · " + pack.targetDir.string();
     adw_action_row_set_subtitle(ADW_ACTION_ROW(widgets.row), status.c_str());
     if (widgets.button != nullptr) {
         gtk_button_set_label(GTK_BUTTON(widgets.button),
-                             busy ? "下载中…" : (pack.installed ? "重新下载" : "下载"));
+                             busy ? tr(state->lang, Str::Downloading)
+                                  : tr(state->lang, pack.installed ? Str::DownloadAgain : Str::Download));
         gtk_widget_set_sensitive(widgets.button, busy ? FALSE : TRUE);
     }
     if (widgets.progress != nullptr && !busy) {
@@ -274,7 +290,7 @@ void saveConfig(AppState *state) {
     collectConfig(state);
     const std::string encoded = chime::json::dump(state->config);
     const bool ok = chime_config_save_default_json(encoded.c_str()) != 0;
-    showToast(state, ok ? "已保存 config.toml" : "保存失败：配置无法写入");
+    showToast(state, tr(state->lang, ok ? Str::SavedToast : Str::SaveFailedToast));
 }
 
 void onApplyClicked(GtkButton * /*button*/, gpointer userData) {
@@ -348,9 +364,10 @@ void onDownloadClicked(GtkButton * /*button*/, gpointer userData) {
     refreshAllPacks(state);
     const std::filesystem::path dataDir = state->dataDir;
     const std::string proxy = state->proxy;
-    std::thread([state, packId, dataDir, proxy]() {
+    const Language lang = state->lang;
+    std::thread([state, packId, dataDir, proxy, lang]() {
         chime::settings::downloadPackAsync(
-            packId, dataDir, proxy,
+            packId, dataDir, proxy, lang,
             [state, packId](const chime::settings::DownloadProgress &progress) {
                 auto *msg = new IdleProgress{state, packId, progress.phase, progress.percent};
                 g_idle_add(onIdleProgress, msg);
@@ -375,65 +392,79 @@ void add(GtkWidget *group, GtkWidget *row) {
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 }
 
+void onLanguageChanged(GObject *object, GParamSpec *pspec, gpointer userData);
+
 GtkWidget *buildGeneralPage(AppState *state) {
+    const Language lang = state->lang;
     GtkWidget *page = adw_preferences_page_new();
-    adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(page), "通用");
+    adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(page), tr(lang, Str::TabGeneral));
     adw_preferences_page_set_icon_name(ADW_PREFERENCES_PAGE(page), "preferences-system-symbolic");
 
-    GtkWidget *inputGroup = makeGroup("输入", "拼音方案、标点与翻页行为");
+    GtkWidget *interfaceGroup = makeGroup(tr(lang, Str::GroupInterface), "");
+    GtkWidget *languageRow = makeComboRow(
+        tr(lang, Str::InterfaceLanguage), tr(lang, Str::InterfaceLanguageDesc),
+        {{"auto", tr(lang, Str::LangAuto)},
+         {"zh_CN", tr(lang, Str::LangZhCn)},
+         {"en", tr(lang, Str::LangEnglish)}},
+        state->langPreference, &state->language);
+    g_signal_connect(languageRow, "notify::selected", G_CALLBACK(onLanguageChanged), state);
+    add(interfaceGroup, languageRow);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(interfaceGroup));
+
+    GtkWidget *inputGroup = makeGroup(tr(lang, Str::GroupInput), tr(lang, Str::GroupInputDesc));
     add(inputGroup,
         makeComboRow(
-            "双拼方案", "全拼或小鹤 / 自然码 / 微软双拼",
-            {{"full", "全拼 (Full)"},
-             {"xiaohe", "小鹤双拼 (Xiaohe)"},
-             {"ziranma", "自然码 (Ziranma)"},
-             {"microsoft", "微软双拼 (Microsoft)"}},
+            tr(lang, Str::Scheme), tr(lang, Str::SchemeDesc),
+            {{"full", tr(lang, Str::SchemeFull)},
+             {"xiaohe", tr(lang, Str::SchemeXiaohe)},
+             {"ziranma", tr(lang, Str::SchemeZiranma)},
+             {"microsoft", tr(lang, Str::SchemeMicrosoft)}},
             stringField(state->config, "scheme", "full"), &state->scheme));
     state->panguSpacing =
-        makeSwitchRow("中英文自动空格", "在汉字与英文 / 数字边界插入半角空格",
+        makeSwitchRow(tr(lang, Str::PanguSpacing), tr(lang, Str::PanguSpacingDesc),
                       boolField(state->config, "pangu_spacing", true));
     add(inputGroup, state->panguSpacing);
     state->chinesePunctuation =
-        makeSwitchRow("中文标点", "将 ASCII 标点转换为全角中文标点（豁免 3.14 / 12:30）",
+        makeSwitchRow(tr(lang, Str::ChinesePunctuation), tr(lang, Str::ChinesePunctuationDesc),
                       boolField(state->config, "chinese_punctuation", true));
     add(inputGroup, state->chinesePunctuation);
-    state->pageSize = makeSpinRow("候选词数量", "每页显示的候选词个数（3–9）", 3, 9, 1,
+    state->pageSize = makeSpinRow(tr(lang, Str::PageSize), tr(lang, Str::PageSizeDesc), 3, 9, 1,
                                   static_cast<double>(intField(state->config, "page_size", 5)));
     add(inputGroup, state->pageSize);
     add(inputGroup,
         makeComboRow(
-            "中英文切换键", "轻按切换内联中文 / 英文模式",
-            {{"both_shift", "左右 Shift"},
-             {"left_shift", "左 Shift"},
-             {"right_shift", "右 Shift"},
-             {"caps_lock", "Caps Lock"},
-             {"both_control", "左右 Control"},
-             {"left_control", "左 Control"},
-             {"right_control", "右 Control"},
-             {"none", "禁用"}},
+            tr(lang, Str::EnglishToggleKey), tr(lang, Str::EnglishToggleKeyDesc),
+            {{"both_shift", tr(lang, Str::ToggleBothShift)},
+             {"left_shift", tr(lang, Str::ToggleLeftShift)},
+             {"right_shift", tr(lang, Str::ToggleRightShift)},
+             {"caps_lock", tr(lang, Str::ToggleCapsLock)},
+             {"both_control", tr(lang, Str::ToggleBothControl)},
+             {"left_control", tr(lang, Str::ToggleLeftControl)},
+             {"right_control", tr(lang, Str::ToggleRightControl)},
+             {"none", tr(lang, Str::OptionDisabled)}},
             stringField(state->config, "english_toggle_key", "both_shift"),
             &state->englishToggle));
     state->normalizeVariants =
-        makeSwitchRow("规范异形词", "自动将部份→部分、想像→想象等非标准写法规范化",
+        makeSwitchRow(tr(lang, Str::NormalizeVariants), tr(lang, Str::NormalizeVariantsDesc),
                       boolField(state->config, "normalize_variants", true));
     add(inputGroup, state->normalizeVariants);
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(inputGroup));
 
-    GtkWidget *smartGroup = makeGroup("智能与个性化", "完全离线的本地排序与学习");
+    GtkWidget *smartGroup = makeGroup(tr(lang, Str::GroupSmart), tr(lang, Str::GroupSmartDesc));
     state->cpuRerank =
-        makeSwitchRow("CPU 神经重排", "模型目录 neural/ 存在时异步重排候选词",
+        makeSwitchRow(tr(lang, Str::CpuRerank), tr(lang, Str::CpuRerankDesc),
                       boolField(state->config, "cpu_rerank_enabled", true));
     add(smartGroup, state->cpuRerank);
     state->emojiSuggestions =
-        makeSwitchRow("Emoji 建议", "在候选栏显示离线 Emoji 建议",
+        makeSwitchRow(tr(lang, Str::EmojiSuggestions), tr(lang, Str::EmojiSuggestionsDesc),
                       boolField(state->config, "emoji_suggestions", true));
     add(smartGroup, state->emojiSuggestions);
     state->kaomojiSuggestions =
-        makeSwitchRow("颜文字建议", "在候选栏显示离线颜文字建议",
+        makeSwitchRow(tr(lang, Str::KaomojiSuggestions), tr(lang, Str::KaomojiSuggestionsDesc),
                       boolField(state->config, "kaomoji_suggestions", true));
     add(smartGroup, state->kaomojiSuggestions);
     state->recordTraining =
-        makeSwitchRow("记录训练样本", "在本地 user_store.db 记录输入样本（用于个人 LoRA 导出）",
+        makeSwitchRow(tr(lang, Str::RecordTraining), tr(lang, Str::RecordTrainingDesc),
                       boolField(state->config, "record_training_samples", false));
     add(smartGroup, state->recordTraining);
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(smartGroup));
@@ -441,8 +472,9 @@ GtkWidget *buildGeneralPage(AppState *state) {
 }
 
 GtkWidget *buildVoicePage(AppState *state) {
+    const Language lang = state->lang;
     GtkWidget *page = adw_preferences_page_new();
-    adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(page), "语音");
+    adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(page), tr(lang, Str::TabVoice));
     adw_preferences_page_set_icon_name(ADW_PREFERENCES_PAGE(page), "audio-input-microphone-symbolic");
 
     Value voice;
@@ -452,89 +484,94 @@ GtkWidget *buildVoicePage(AppState *state) {
         voice = *existing;
     }
 
-    GtkWidget *dictation = makeGroup("离线语音输入", "按住快捷键语音听写（模型见“模型”页）");
+    GtkWidget *dictation =
+        makeGroup(tr(lang, Str::GroupVoiceDictation), tr(lang, Str::GroupVoiceDictationDesc));
     state->voiceEnabled =
-        makeSwitchRow("启用语音输入", "在 Fcitx5 / IBus 中启用按住说话听写",
+        makeSwitchRow(tr(lang, Str::VoiceEnabled), tr(lang, Str::VoiceEnabledDesc),
                       boolField(voice, "enabled", false));
     add(dictation, state->voiceEnabled);
     add(dictation,
         makeComboRow(
-            "Linux 语音热键", "按住 / 轻按的修饰键",
-            {{"right_control", "右 Control"},
-             {"left_control", "左 Control"},
-             {"both_control", "左右 Control"},
-             {"right_alt", "右 Alt"},
-             {"left_alt", "左 Alt"},
-             {"both_alt", "左右 Alt"},
-             {"right_shift", "右 Shift"},
-             {"left_shift", "左 Shift"},
-             {"none", "禁用"}},
+            tr(lang, Str::VoiceHotkey), tr(lang, Str::VoiceHotkeyDesc),
+            {{"right_control", tr(lang, Str::ToggleRightControl)},
+             {"left_control", tr(lang, Str::ToggleLeftControl)},
+             {"both_control", tr(lang, Str::ToggleBothControl)},
+             {"right_alt", tr(lang, Str::ToggleRightAlt)},
+             {"left_alt", tr(lang, Str::ToggleLeftAlt)},
+             {"both_alt", tr(lang, Str::ToggleBothAlt)},
+             {"right_shift", tr(lang, Str::ToggleRightShift)},
+             {"left_shift", tr(lang, Str::ToggleLeftShift)},
+             {"none", tr(lang, Str::OptionDisabled)}},
             stringField(voice, "linux_hotkey", "right_control"), &state->voiceHotkey));
     add(dictation,
         makeComboRow(
-            "触发方式", "按住说话 / 轻按切换 / 混合",
-            {{"hold", "按住说话 (hold)"},
-             {"hybrid", "混合 (hybrid)"},
-             {"toggle", "轻按切换 (toggle)"}},
+            tr(lang, Str::VoiceTriggerMode), tr(lang, Str::VoiceTriggerModeDesc),
+            {{"hold", tr(lang, Str::TriggerHold)},
+             {"hybrid", tr(lang, Str::TriggerHybrid)},
+             {"toggle", tr(lang, Str::TriggerToggle)}},
             stringField(voice, "trigger_mode", "hold"), &state->voiceTriggerMode));
     state->voiceLivePreview =
-        makeSwitchRow("实时预览", "录音过程中在输入框预编辑区显示流式识别结果",
+        makeSwitchRow(tr(lang, Str::VoiceLivePreview), tr(lang, Str::VoiceLivePreviewDesc),
                       boolField(voice, "live_preview", true));
     add(dictation, state->voiceLivePreview);
     state->voiceMaxRecord =
-        makeSpinRow("最长录音秒数", "单次录音上限（10–1800 秒）", 10, 1800, 10,
+        makeSpinRow(tr(lang, Str::VoiceMaxRecord), tr(lang, Str::VoiceMaxRecordDesc), 10, 1800, 10,
                     static_cast<double>(intField(voice, "max_record_secs", 600)));
     add(dictation, state->voiceMaxRecord);
     add(dictation,
         makeComboRow(
-            "输出风格", "识别文本的后处理方式",
-            {{"light_clean", "轻度整理 (light_clean)"},
-             {"written_polish", "书面润色 (written_polish)"},
-             {"raw", "原样输出 (raw)"}},
+            tr(lang, Str::VoiceOutputStyle), tr(lang, Str::VoiceOutputStyleDesc),
+            {{"light_clean", tr(lang, Str::StyleLightClean)},
+             {"written_polish", tr(lang, Str::StyleWrittenPolish)},
+             {"raw", tr(lang, Str::StyleRaw)}},
             stringField(voice, "output_style", "light_clean"), &state->voiceOutputStyle));
     state->voiceContextBiasing =
-        makeSwitchRow("上下文偏置", "将本地实体与最近文本作为识别提示",
+        makeSwitchRow(tr(lang, Str::VoiceContextBiasing), tr(lang, Str::VoiceContextBiasingDesc),
                       boolField(voice, "context_biasing", true));
     add(dictation, state->voiceContextBiasing);
     state->voiceClipboardFallback =
-        makeSwitchRow("无输入框时复制到剪贴板", "没有可编辑焦点时将结果写入剪贴板（实验性）",
+        makeSwitchRow(tr(lang, Str::VoiceClipboardFallback),
+                      tr(lang, Str::VoiceClipboardFallbackDesc),
                       boolField(voice, "allow_clipboard_fallback", false));
     add(dictation, state->voiceClipboardFallback);
     state->voiceCustomFillers = makeEntryRow(
-        "自定义口头禅", stringField(voice, "custom_fillers", ""));
+        tr(lang, Str::VoiceCustomFillers), stringField(voice, "custom_fillers", ""));
     add(dictation, state->voiceCustomFillers);
     state->voiceDebugMode =
-        makeSwitchRow("调试记录", "本地记录音频与处理轨迹（仅用于离线评测）",
+        makeSwitchRow(tr(lang, Str::VoiceDebugMode), tr(lang, Str::VoiceDebugModeDesc),
                       boolField(voice, "debug_mode", false));
     add(dictation, state->voiceDebugMode);
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(dictation));
 
-    GtkWidget *memory = makeGroup("内存管理", "语音与改写推理进程的驻留策略");
+    GtkWidget *memory = makeGroup(tr(lang, Str::GroupMemory), tr(lang, Str::GroupMemoryDesc));
     state->voiceAutoUnload =
-        makeSwitchRow("空闲后自动卸载", "空闲时退出语音 / 改写推理进程以释放内存",
+        makeSwitchRow(tr(lang, Str::VoiceAutoUnload), tr(lang, Str::VoiceAutoUnloadDesc),
                       boolField(voice, "auto_unload_idle", false));
     add(memory, state->voiceAutoUnload);
     state->voiceIdleMinutes =
-        makeSpinRow("空闲超时分钟", "自动卸载前等待的空闲时间（1–1440 分钟）", 1, 1440, 1,
-                    static_cast<double>(intField(voice, "idle_unload_minutes", 5)));
+        makeSpinRow(tr(lang, Str::VoiceIdleMinutes), tr(lang, Str::VoiceIdleMinutesDesc), 1, 1440,
+                    1, static_cast<double>(intField(voice, "idle_unload_minutes", 5)));
     add(memory, state->voiceIdleMinutes);
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(memory));
     return page;
 }
 
 GtkWidget *buildModelsPage(AppState *state) {
+    const Language lang = state->lang;
     GtkWidget *page = adw_preferences_page_new();
-    adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(page), "模型");
+    adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(page), tr(lang, Str::TabModels));
     adw_preferences_page_set_icon_name(ADW_PREFERENCES_PAGE(page), "folder-download-symbolic");
 
-    GtkWidget *group = makeGroup("可选离线模型包",
-                                 "从 GitHub Releases / Hugging Face 下载并校验 SHA-256，安装到 Chime 数据目录");
+    GtkWidget *group = makeGroup(tr(lang, Str::GroupModels), tr(lang, Str::GroupModelsDesc));
     state->packs = chime::settings::resolveModelPacks(state->dataDir);
+    state->packWidgets.clear();
     for (const auto &pack : state->packs) {
         GtkWidget *row = adw_action_row_new();
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), pack.name.c_str());
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row),
+                                      chime::settings::packDisplayName(lang, pack.id));
         const std::string status =
-            (pack.installed ? "已安装 · " : "未安装 · ") + pack.targetDir.string();
+            std::string(tr(lang, pack.installed ? Str::PackStatusInstalled : Str::PackStatusNotInstalled)) +
+            " · " + pack.targetDir.string();
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), status.c_str());
         adw_action_row_set_subtitle_selectable(ADW_ACTION_ROW(row), TRUE);
 
@@ -545,7 +582,8 @@ GtkWidget *buildModelsPage(AppState *state) {
         gtk_widget_set_visible(progress, FALSE);
         adw_action_row_add_suffix(ADW_ACTION_ROW(row), progress);
 
-        GtkWidget *button = gtk_button_new_with_label(pack.installed ? "重新下载" : "下载");
+        GtkWidget *button = gtk_button_new_with_label(
+            tr(lang, pack.installed ? Str::DownloadAgain : Str::Download));
         gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
         auto *ctx = new ClickContext{state, pack.id};
         g_signal_connect_data(button, "clicked", G_CALLBACK(onDownloadClicked), ctx,
@@ -563,35 +601,58 @@ GtkWidget *buildModelsPage(AppState *state) {
         state->packWidgets.insert_or_assign(pack.id, widgets);
     }
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
+    refreshAllPacks(state);
     return page;
 }
 
-void onActivate(GtkApplication *app, gpointer userData) {
+GtkWidget *buildWindow(GtkApplication *app, AppState *state);
+void onActivate(GtkApplication *app, gpointer userData);
+
+void onLanguageChanged(GObject *object, GParamSpec * /*pspec*/, gpointer userData) {
     auto *state = static_cast<AppState *>(userData);
-    if (state->window != nullptr) {
-        gtk_window_present(GTK_WINDOW(state->window));
+    if (state->rebuildScheduled || state->language.row == nullptr ||
+        G_OBJECT(state->language.row) != object) {
         return;
     }
+    const std::string pref = selectedValue(state->language);
+    if (pref == state->langPreference) {
+        return;
+    }
+    collectConfig(state);
+    state->langPreference = pref;
+    state->lang = chime::settings::resolveLanguage(pref);
+    chime::settings::saveLanguagePreference(state->configDir, pref);
+    state->rebuildScheduled = true;
+    g_idle_add(
+        [](gpointer data) -> gboolean {
+            auto *st = static_cast<AppState *>(data);
+            st->rebuildScheduled = false;
+            st->packWidgets.clear();
+            st->scheme.row = nullptr;
+            st->language.row = nullptr;
+            st->englishToggle.row = nullptr;
+            st->voiceHotkey.row = nullptr;
+            st->voiceTriggerMode.row = nullptr;
+            st->voiceOutputStyle.row = nullptr;
+            GtkWidget *oldWindow = st->window;
+            st->window = nullptr;
+            if (st->app != nullptr) {
+                gtk_window_present(GTK_WINDOW(buildWindow(st->app, st)));
+            }
+            if (oldWindow != nullptr) {
+                gtk_window_destroy(GTK_WINDOW(oldWindow));
+            }
+            return G_SOURCE_REMOVE;
+        },
+        state);
+}
 
-    char *raw = chime_config_load_default_json();
-    if (raw != nullptr) {
-        auto parsed = chime::json::parse(raw);
-        chime_string_free(raw);
-        if (parsed && parsed->isObject()) {
-            state->config = std::move(*parsed);
-            state->configLoaded = true;
-        }
-    }
-    if (!state->configLoaded) {
-        state->config.type = Value::Type::Object;
-        state->configLoaded = true;
-        showToast(state, "无法读取 config.toml，将使用默认值（保存时写入）");
-    }
-    state->proxy = stringField(state->config, "network_proxy", "");
+GtkWidget *buildWindow(GtkApplication *app, AppState *state) {
+    const Language lang = state->lang;
 
     GtkWidget *window = adw_application_window_new(app);
     state->window = window;
-    gtk_window_set_title(GTK_WINDOW(window), "Chime 设置");
+    gtk_window_set_title(GTK_WINDOW(window), tr(lang, Str::AppTitle));
     gtk_window_set_default_size(GTK_WINDOW(window), 760, 720);
     gtk_widget_set_size_request(window, 620, 520);
     gtk_window_set_icon_name(GTK_WINDOW(window), "chime");
@@ -604,22 +665,42 @@ void onActivate(GtkApplication *app, gpointer userData) {
     GtkWidget *generalPage = buildGeneralPage(state);
     GtkWidget *voicePage = buildVoicePage(state);
     GtkWidget *modelsPage = buildModelsPage(state);
-    adw_view_stack_add_titled(ADW_VIEW_STACK(stack), generalPage, "general", "通用");
-    adw_view_stack_add_titled(ADW_VIEW_STACK(stack), voicePage, "voice", "语音");
-    adw_view_stack_add_titled(ADW_VIEW_STACK(stack), modelsPage, "models", "模型");
+    adw_view_stack_add_titled(ADW_VIEW_STACK(stack), generalPage, "general",
+                              tr(lang, Str::TabGeneral));
+    adw_view_stack_add_titled(ADW_VIEW_STACK(stack), voicePage, "voice", tr(lang, Str::TabVoice));
+    adw_view_stack_add_titled(ADW_VIEW_STACK(stack), modelsPage, "models", tr(lang, Str::TabModels));
+    GtkWidget *restored =
+        adw_view_stack_get_child_by_name(ADW_VIEW_STACK(stack), state->currentPage.c_str());
+    if (restored != nullptr) {
+        adw_view_stack_set_visible_child(ADW_VIEW_STACK(stack), restored);
+    }
+    g_signal_connect(stack, "notify::visible-child", G_CALLBACK(+[](GObject *obj, GParamSpec *,
+                                                                  gpointer data) {
+                         auto *st = static_cast<AppState *>(data);
+                         if (GtkWidget *child =
+                                 adw_view_stack_get_visible_child(ADW_VIEW_STACK(obj));
+                             child != nullptr) {
+                             if (const char *name =
+                                     adw_view_stack_page_get_name(ADW_VIEW_STACK_PAGE(child));
+                                 name != nullptr) {
+                                 st->currentPage = name;
+                             }
+                         }
+                     }),
+                     state);
     adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_STACK(stack));
     adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), switcher);
 
-    GtkWidget *applyButton = gtk_button_new_with_label("保存");
+    GtkWidget *applyButton = gtk_button_new_with_label(tr(lang, Str::Save));
     gtk_widget_add_css_class(applyButton, "suggested-action");
-    g_signal_connect(applyButton, "clicked", G_CALLBACK(onApplyClicked), state);
     adw_header_bar_pack_end(ADW_HEADER_BAR(header), applyButton);
+    g_signal_connect(applyButton, "clicked", G_CALLBACK(onApplyClicked), state);
     GSimpleAction *saveAction = g_simple_action_new("save", nullptr);
     g_signal_connect(saveAction, "activate", G_CALLBACK(onSaveAction), state);
     g_action_map_add_action(G_ACTION_MAP(window), G_ACTION(saveAction));
     g_object_unref(saveAction);
     const char *saveAccels[] = {"<Control>s", nullptr};
-    gtk_application_set_accels_for_action(app, "win.save", saveAccels);
+    gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.save", saveAccels);
 
     state->toastOverlay = adw_toast_overlay_new();
     adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(state->toastOverlay), stack);
@@ -628,6 +709,36 @@ void onActivate(GtkApplication *app, gpointer userData) {
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), toolbar);
 
     gtk_window_present(GTK_WINDOW(window));
+    return window;
+}
+
+void onActivate(GtkApplication *app, gpointer userData) {
+    auto *state = static_cast<AppState *>(userData);
+    if (state->window != nullptr) {
+        gtk_window_present(GTK_WINDOW(state->window));
+        return;
+    }
+
+    if (!state->configLoaded) {
+        char *raw = chime_config_load_default_json();
+        if (raw != nullptr) {
+            auto parsed = chime::json::parse(raw);
+            chime_string_free(raw);
+            if (parsed && parsed->isObject()) {
+                state->config = std::move(*parsed);
+                state->configLoaded = true;
+            }
+        }
+        if (!state->configLoaded) {
+            state->config.type = Value::Type::Object;
+            state->configLoaded = true;
+            showToast(state, tr(state->lang, Str::LoadFailedToast));
+        }
+        state->proxy = stringField(state->config, "network_proxy", "");
+        state->langPreference = chime::settings::loadLanguagePreference(state->configDir);
+        state->lang = chime::settings::resolveLanguage(state->langPreference);
+    }
+    buildWindow(app, state);
 }
 
 } // namespace
@@ -635,6 +746,7 @@ void onActivate(GtkApplication *app, gpointer userData) {
 int main(int argc, char **argv) {
     auto *state = new AppState();
     state->dataDir = chime::settings::resolveDataDir();
+    state->configDir = chime::settings::resolveConfigDir();
     AdwApplication *app = adw_application_new("app.tyrchen.chime.Settings", G_APPLICATION_DEFAULT_FLAGS);
     state->app = GTK_APPLICATION(app);
     g_signal_connect(app, "activate", G_CALLBACK(onActivate), state);

@@ -74,17 +74,17 @@ const std::map<std::string, PackSpec> &packSpecs() {
     return specs;
 }
 
-bool runCommand(const std::vector<std::string> &args, std::string &stderrText) {
+bool runCommand(const std::vector<std::string> &args, std::string &stderrText, Language lang) {
     int pipefd[2];
     if (::pipe(pipefd) != 0) {
-        stderrText = "无法创建管道";
+        stderrText = tr(lang, Str::ErrPipe);
         return false;
     }
     const pid_t pid = ::fork();
     if (pid < 0) {
         ::close(pipefd[0]);
         ::close(pipefd[1]);
-        stderrText = "无法创建子进程";
+        stderrText = tr(lang, Str::ErrFork);
         return false;
     }
     if (pid == 0) {
@@ -127,6 +127,7 @@ std::string makeTempFile(const char *suffix) {
 /// Downloads one URL to `destPath`, reporting per-chunk progress. Redirects are followed by
 /// libsoup; an explicit proxy overrides the environment default.
 bool fetchToFile(const std::string &url, const std::string &proxy, const std::string &phase,
+                 Language lang,
                  std::uint64_t fileIndex, std::uint64_t fileCount, const std::string &destPath,
                  const std::function<void(std::uint64_t, std::uint64_t, const std::string &)> &onTick,
                  std::string &error) {
@@ -139,14 +140,14 @@ bool fetchToFile(const std::string &url, const std::string &proxy, const std::st
     }
     SoupMessage *msg = soup_message_new("GET", url.c_str());
     if (msg == nullptr) {
-        error = "无效的下载地址: " + url;
+        error = tf(lang, Str::ErrInvalidUrl, {url});
         g_object_unref(session);
         return false;
     }
     GError *gerr = nullptr;
     GInputStream *stream = soup_session_send(session, msg, nullptr, &gerr);
     if (stream == nullptr) {
-        error = std::string("下载失败: ") + (gerr != nullptr ? gerr->message : "网络错误");
+        error = tf(lang, Str::ErrDownload, {gerr != nullptr ? gerr->message : "network error"});
         if (gerr != nullptr) {
             g_error_free(gerr);
         }
@@ -156,7 +157,7 @@ bool fetchToFile(const std::string &url, const std::string &proxy, const std::st
     }
     const guint status = soup_message_get_status(msg);
     if (status != 200U) {
-        error = "下载失败: HTTP " + std::to_string(status);
+        error = tf(lang, Str::ErrHttp, {std::to_string(status)});
         g_object_unref(stream);
         g_object_unref(msg);
         g_object_unref(session);
@@ -168,7 +169,7 @@ bool fetchToFile(const std::string &url, const std::string &proxy, const std::st
 
     std::ofstream out(destPath, std::ios::binary | std::ios::trunc);
     if (!out) {
-        error = "无法写入临时文件: " + destPath;
+        error = tf(lang, Str::ErrWriteTemp, {destPath});
         g_object_unref(stream);
         g_object_unref(msg);
         g_object_unref(session);
@@ -180,7 +181,8 @@ bool fetchToFile(const std::string &url, const std::string &proxy, const std::st
     while (true) {
         const gssize n = g_input_stream_read(stream, buf.data(), buf.size(), nullptr, &gerr);
         if (n < 0) {
-            error = std::string("读取下载流失败: ") + (gerr != nullptr ? gerr->message : "未知错误");
+            error = tf(lang, Str::ErrReadStream,
+                       {gerr != nullptr ? gerr->message : "unknown error"});
             if (gerr != nullptr) {
                 g_error_free(gerr);
             }
@@ -212,17 +214,18 @@ bool fetchToFile(const std::string &url, const std::string &proxy, const std::st
 }
 
 std::string extractZipStrippingPrefix(const std::string &zipPath, const std::string &stripPrefix,
-                                      const std::filesystem::path &targetDir, std::string &error) {
+                                      const std::filesystem::path &targetDir, Language lang,
+                                      std::string &error) {
     const std::string tmpExtract = makeTempFile("chime-extract-XXXXXX");
     if (tmpExtract.empty()) {
-        error = "无法创建临时解压目录";
+        error = tr(lang, Str::ErrExtractTempDir);
         return {};
     }
     std::filesystem::remove(tmpExtract);
     std::filesystem::create_directories(tmpExtract);
     std::string stderrText;
-    if (!runCommand({"unzip", "-q", "-o", zipPath, "-d", tmpExtract}, stderrText)) {
-        error = "解压失败: " + stderrText;
+    if (!runCommand({"unzip", "-q", "-o", zipPath, "-d", tmpExtract}, stderrText, lang)) {
+        error = tf(lang, Str::ErrExtract, {stderrText});
         std::filesystem::remove_all(tmpExtract);
         return {};
     }
@@ -233,7 +236,7 @@ std::string extractZipStrippingPrefix(const std::string &zipPath, const std::str
     std::error_code ec;
     std::filesystem::create_directories(targetDir, ec);
     if (ec) {
-        error = "无法创建目标目录: " + targetDir.string();
+        error = tf(lang, Str::ErrCreateTargetDir, {targetDir.string()});
         std::filesystem::remove_all(tmpExtract);
         return {};
     }
@@ -260,12 +263,12 @@ std::string extractZipStrippingPrefix(const std::string &zipPath, const std::str
 bool sha256FileHex(const std::filesystem::path &path, std::string &hex, std::string &error) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        error = "无法打开文件: " + path.string();
+        error = tf(Language::En, Str::ErrOpenFile, {path.string()});
         return false;
     }
     GChecksum *checksum = g_checksum_new(G_CHECKSUM_SHA256);
     if (checksum == nullptr) {
-        error = "无法初始化 SHA-256";
+        error = tr(Language::En, Str::ErrShaInit);
         return false;
     }
     std::array<char, 256 * 1024> buf {};
@@ -285,11 +288,12 @@ bool sha256FileHex(const std::filesystem::path &path, std::string &hex, std::str
 }
 
 void downloadPackAsync(const std::string &packId, const std::filesystem::path &dataDir,
-                       const std::string &proxy, DownloadProgressFn progress, DownloadDone done) {
+                       const std::string &proxy, Language lang, DownloadProgressFn progress,
+                       DownloadDone done) {
     const auto &specs = packSpecs();
     const auto it = specs.find(packId);
     if (it == specs.end()) {
-        done(packId, false, "未知模型包: " + packId);
+        done(packId, false, tf(lang, Str::ErrUnknownPack, {packId}));
         return;
     }
     const PackSpec &spec = it->second;
@@ -298,19 +302,19 @@ void downloadPackAsync(const std::string &packId, const std::filesystem::path &d
 
     for (std::size_t i = 0; i < fileCount; ++i) {
         const RemoteFile &file = spec.files[i];
-        const std::string phase =
-            "正在下载 " + spec.name + " (" + std::to_string(i + 1) + "/" +
-            std::to_string(fileCount) + ")";
+        const std::string phase = tf(
+            lang, Str::PhaseDownloading,
+            {packDisplayName(lang, packId), std::to_string(i + 1), std::to_string(fileCount)});
         progress(DownloadProgress{packId, phase, 0, 0, -1});
 
         const std::string tmpFile = makeTempFile("chime-download-XXXXXX");
         if (tmpFile.empty()) {
-            done(packId, false, "无法创建临时下载文件");
+            done(packId, false, tr(lang, Str::ErrTempFile));
             return;
         }
         std::string error;
         const bool ok = fetchToFile(
-            file.url, proxy, phase, i + 1, fileCount, tmpFile,
+            file.url, proxy, phase, lang, i + 1, fileCount, tmpFile,
             [&](std::uint64_t doneBytes, std::uint64_t totalBytes, const std::string &p) {
                 DownloadProgress dp;
                 dp.packId = packId;
@@ -331,7 +335,7 @@ void downloadPackAsync(const std::string &packId, const std::filesystem::path &d
             return;
         }
         if (!file.expectedSha256.empty()) {
-            progress(DownloadProgress{packId, "正在校验 SHA-256…", 0, 0, -1});
+            progress(DownloadProgress{packId, tr(lang, Str::PhaseVerifying), 0, 0, -1});
             std::string actual;
             if (!sha256FileHex(tmpFile, actual, error)) {
                 cleanup();
@@ -340,8 +344,9 @@ void downloadPackAsync(const std::string &packId, const std::filesystem::path &d
             }
             if (actual != file.expectedSha256) {
                 cleanup();
-                done(packId, false, "SHA-256 校验失败（期望 " + file.expectedSha256.substr(0, 12) +
-                                        "…，实际 " + actual.substr(0, 12) + "…）");
+                done(packId, false,
+                     tf(lang, Str::ErrShaMismatch,
+                        {file.expectedSha256.substr(0, 12), actual.substr(0, 12)}));
                 return;
             }
         }
@@ -350,7 +355,7 @@ void downloadPackAsync(const std::string &packId, const std::filesystem::path &d
             std::filesystem::create_directories(targetDir, ec);
             if (ec) {
                 cleanup();
-                done(packId, false, "无法创建目标目录: " + targetDir.string());
+                done(packId, false, tf(lang, Str::ErrCreateTargetDir, {targetDir.string()}));
                 return;
             }
             const auto dest = targetDir / file.directFileName;
@@ -361,14 +366,14 @@ void downloadPackAsync(const std::string &packId, const std::filesystem::path &d
                                            std::filesystem::copy_options::overwrite_existing, ec);
                 cleanup();
                 if (ec) {
-                    done(packId, false, "无法写入模型文件: " + dest.string());
+                    done(packId, false, tf(lang, Str::ErrWriteModel, {dest.string()}));
                     return;
                 }
             }
         } else {
-            progress(DownloadProgress{packId, "正在解压…", 0, 0, -1});
+            progress(DownloadProgress{packId, tr(lang, Str::PhaseExtracting), 0, 0, -1});
             std::string extractErr;
-            extractZipStrippingPrefix(tmpFile, file.stripPrefix, targetDir, extractErr);
+            extractZipStrippingPrefix(tmpFile, file.stripPrefix, targetDir, lang, extractErr);
             cleanup();
             if (!extractErr.empty()) {
                 done(packId, false, extractErr);
@@ -376,7 +381,8 @@ void downloadPackAsync(const std::string &packId, const std::filesystem::path &d
             }
         }
     }
-    done(packId, true, spec.name + " 已安装到 " + targetDir.string());
+    done(packId, true,
+         tf(lang, Str::DoneInstalled, {packDisplayName(lang, packId), targetDir.string()}));
 }
 
 } // namespace chime::settings

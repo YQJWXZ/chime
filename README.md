@@ -288,6 +288,8 @@ make settings-build && sudo make settings-install   # 可选：chime-settings �
 
 - **离线语音听写与选区改写**：右 Ctrl 按住说话（可在「语音」页切换热键、按住/混合/轻按切换、
   流式预览、输出风格、空闲卸载等），录音中实时显示流式 `Partial` 预览；选中文本时语音指令改写选区。
+- **界面语言**：设置窗口支持简体中文与 English（「通用」页的「界面语言」下拉，或跟随系统
+  `LANGUAGE`/`LC_ALL`/`LANG`），即时切换并保存到 `~/.config/chime/ui.json`。
 - **模型一键下载**：`chime-settings` 的「模型」页从 GitHub Releases / Hugging Face 下载
   CPU 神经重排、`Qwen3-ASR 0.6B` 语音包与 `Qwen3-1.7B-4bit` 改写 LoRA，校验 SHA-256 后安装；
   也可用 `packaging/linux/install-models.sh`。
