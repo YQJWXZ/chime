@@ -194,6 +194,7 @@ dependencies = [
  "chime-voice",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

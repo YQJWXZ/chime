@@ -3,16 +3,20 @@
 //! Audio PCM is pushed from `AVAudioEngine`'s realtime tap thread while Swift polls snapshots on
 //! `@MainActor`; [`ChimeVoiceHandle`] is internally synchronized and thread-safe.
 
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+use std::sync::Arc;
 use std::{
     ffi::{CStr, c_char},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
+#[cfg(all(feature = "neural-mlx", any(target_os = "macos", target_os = "ios")))]
+use chime_voice::VoiceLmRescueRpcResponse;
 use chime_voice::{
-    Qwen3AsrEngine, SAMPLE_RATE, StartSessionRequest, VoiceCoordinator, VoiceLmRescueRpcResponse,
-    VoiceOutputStyle, has_speech_energy, run_stdio_worker,
+    Qwen3AsrEngine, SAMPLE_RATE, StartSessionRequest, VoiceCoordinator, VoiceOutputStyle,
+    has_speech_energy, run_stdio_worker,
 };
 use serde::Serialize;
 
@@ -50,9 +54,9 @@ unsafe fn with_voice_ref<T>(
     })
 }
 
-/// Entry point invoked by `Chime.app/Contents/MacOS/Chime --voice-worker` BEFORE `IMKServer` or
-/// `NSApplication` is ever initialized. Runs the isolated MLX ASR worker loop and returns an exit
-/// status (`0` on clean exit, `1` on fatal error).
+/// Entry point invoked by `Chime --voice-worker` BEFORE any GUI / `IMKServer` is initialized.
+/// Runs the isolated ASR worker loop (Metal on Apple, portable CPU ASR on Linux) and returns an
+/// exit status (`0` on clean exit, `1` on fatal error).
 ///
 /// `idle_timeout_secs == 0` keeps the worker resident forever until explicit shutdown or host exit;
 /// `> 0` exits cleanly after that many seconds of inactivity.
@@ -157,8 +161,9 @@ pub unsafe extern "C" fn chime_voice_attach_engine(
     }
 }
 
-/// Starts a local MLX `Qwen3-ASR-0.6B` dictation session using `executable_path --voice-worker`.
-/// Returns `NULL` on success, or an error string to free with [`crate::chime_string_free`].
+/// Starts a local offline `Qwen3-ASR-0.6B` dictation session using `executable_path
+/// --voice-worker`. Returns `NULL` on success, or an error string to free with
+/// [`crate::chime_string_free`].
 ///
 /// # Safety
 ///
@@ -510,11 +515,13 @@ pub unsafe extern "C" fn chime_voice_inprocess_flush(
 }
 
 static INPROCESS_CPU_MODE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+    std::sync::atomic::AtomicBool::new(cfg!(not(any(target_os = "macos", target_os = "ios"))));
 
-/// Retained for Swift FFI ABI compatibility. Under the zero-MLX native Metal 3.1 engine
-/// (`clade:RFC-67` Stage 3C), compute always runs on native Metal 3.1 and this call simply records
-/// the requested flag.
+/// Retained for Swift FFI ABI compatibility. On Apple under the zero-MLX native Metal 3.1 engine
+/// (`clade:RFC-67` Stage 3C) compute always runs on native Metal 3.1 and this call simply records
+/// the requested flag (selecting the deterministic fast-path polish). On Linux the portable CPU
+/// runtime is always active; this flag still selects the deterministic fast-path polish and
+/// returns `true`.
 ///
 /// # Safety
 ///

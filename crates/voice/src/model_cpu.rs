@@ -717,12 +717,14 @@ fn detect_repetition_loop(ids: &[i32]) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(
-        clippy::expect_used,
-        clippy::unwrap_used,
+        clippy::cast_lossless,
         clippy::cast_precision_loss,
-        clippy::too_many_lines
+        clippy::expect_used,
+        clippy::needless_pass_by_value,
+        clippy::too_many_lines,
+        clippy::unwrap_used
     )]
 
     use std::collections::HashMap;
@@ -796,7 +798,7 @@ mod tests {
         std::fs::write(dir.join("merges.txt"), "#version: 0.2\n").unwrap();
     }
 
-    fn write_tiny_pack(dir: &std::path::Path) {
+    pub(crate) fn write_tiny_pack(dir: &std::path::Path) {
         const VOCAB: usize = 264;
         write_vocab(dir, VOCAB);
         let cfg = VoiceModelConfig {
@@ -1037,7 +1039,7 @@ mod tests {
         .unwrap();
     }
 
-    fn speech_like_pcm() -> Vec<f32> {
+    pub(crate) fn speech_like_pcm() -> Vec<f32> {
         (0..3_200).map(|i| (i as f32 * 0.11).sin() * 0.5).collect()
     }
 

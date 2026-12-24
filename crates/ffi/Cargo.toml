@@ -27,3 +27,6 @@ chime-rewrite = { workspace = true, optional = true }
 chime-voice = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

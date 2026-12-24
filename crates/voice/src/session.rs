@@ -1,5 +1,5 @@
 //! Host-side manager for the warm-resident `Chime --voice-worker` subprocess and per-hold
-//! dictation sessions.
+//! dictation sessions (Apple Metal worker and portable Linux CPU worker share this protocol).
 //!
 //! All audio intake from `AVAudioEngine` is non-blocking (bounded channel); worker IPC and process
 //! reaping happen strictly on a dedicated background thread so the IMK main thread and realtime
@@ -108,7 +108,8 @@ impl Default for VoiceSnapshot {
 /// Parameters for starting a single hold-to-talk dictation session.
 #[derive(Debug, Clone)]
 pub struct StartSessionRequest {
-    /// Path to `Chime.app/Contents/MacOS/Chime` (invoked with `--voice-worker`).
+    /// Path to the worker executable (invoked with `--voice-worker`, e.g. `Chime` or
+    /// `chime-voice-worker`).
     pub executable_path: PathBuf,
     /// Directory containing the verified offline MLX voice pack.
     pub model_dir: PathBuf,

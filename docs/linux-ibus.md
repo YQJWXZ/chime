@@ -8,8 +8,10 @@ interchangeable between the two hosts.
 The engine ships **keyboard Pinyin** (Stage-1 lattice/lexicon decoding + local user history), the
 optional pure-Rust **CPU neural reranker**, the portable **CPU rewrite model/worker** in
 `chime-rewrite`, and the portable **CPU Qwen3-ASR engine** (`chime-compute-cpu` +
-`chime-voice`). The IBus engine UI still exposes keyboard Pinyin only; the Linux voice worker and
-voice/rewrite UI integration are not available yet. For the Fcitx5 frontend see
+`chime-voice`). The portable Linux **voice worker** (`chime-voice-worker` / `chime_voice_worker_main`)
+and `chime_voice_*` FFI protocol/coordinator are now wired to the CPU ASR backend. The IBus engine UI
+still exposes keyboard Pinyin only; the voice/rewrite UI integration is not available yet. For the
+Fcitx5 frontend see
 [`linux-fcitx5.md`](linux-fcitx5.md).
 
 ## What is included
@@ -39,7 +41,8 @@ Requirements:
 
 The build links `chime-ffi` as a static library built with
 `--no-default-features --features rewrite-cpu,voice-cpu,neural-cpu` (Apple MLX code compiled out;
-portable CPU rewrite model/worker, transcript polishing, and optional CPU reranker enabled). Pass
+portable CPU rewrite model/worker, portable CPU voice worker + `chime_voice_*` protocol/FFI,
+transcript polishing, and optional CPU reranker enabled). Pass
 `-DCHIME_ENABLE_NEURAL_CPU=OFF` to CMake for a smaller rerank-free engine.
 
 ### Arch Linux
@@ -187,15 +190,16 @@ IBus UI notes:
   `<resources>/neural/`) enables the single-thread pure-Rust worker with prefix KV cache and
   60 ms/200 ms typing debounce. Results are delivered via GLib idle/wake polling plus a 100 ms
   fallback poll while work is pending. Missing/invalid bundles fall back to Stage-1.
-- **No voice ASR / rewrite UI / config UI**: voice dictation ASR inference and a Chime settings
-  window are Apple-only; edit `~/.config/chime/config.toml` manually. On the Rust side,
-  `chime-rewrite` now compiles its isolated worker protocol and a portable CPU Qwen3 generator on
-  Linux (`model_cpu.rs`), with the tiny-model golden test matching the Metal path's `OK!` output;
-  the shared voice transcript-polish pipeline and selection-intent classifier are also live in
-  the Linux FFI build. The portable CPU Qwen3-ASR engine (`CpuQwen3Asr` + `voice/src/model_cpu.rs`)
-  can encode Mel audio and run greedy transcription/deliver decoding, but the Linux voice worker,
-  streaming cache, hotword/FFI wiring, and frontend UI integration remain pending. There is no
-  model bundle downloader in the engine.
+- **No voice ASR / rewrite UI / config UI**: voice dictation ASR and rewrite are not wired into the
+  IBus UI, and there is no Chime settings window; edit `~/.config/chime/config.toml` manually. On
+  the Rust side, `chime-rewrite` compiles its isolated worker protocol and portable CPU Qwen3
+  generator (`model_cpu.rs`), and the tiny-model golden test matches the Metal path's `OK!` output.
+  The portable CPU Qwen3-ASR engine now includes a framed `--voice-worker` loop (`worker_cpu.rs`),
+  the `chime-voice-worker` helper binary, and the `chime_voice_worker_main` / `chime_voice_*`
+  coordinator / `chime_voice_inprocess_*` FFI symbols. CPU worker output is **final-only** (no
+  streaming preview cache, hotword trie, `BI-12L` rescuer, or neural Pass-2 delivery; final text
+  uses deterministic polish), and frontend voice/rewrite UI integration remains pending. There is
+  no model bundle downloader in the engine.
 - **Linux host coverage**: the IBus frontend is tested headlessly against IBus D-Bus; real
   desktop re-testing across GNOME/Wayland/X11 and GTK/Qt apps is still recommended (see checklist).
 
@@ -264,7 +268,7 @@ After installing on a real desktop, verify:
 This completes the second Linux host planned in
 [`docs/adr/0001-linux-port-and-compute-backend.md`](adr/0001-linux-port-and-compute-backend.md)
 (Phase 3: Fcitx5 first, IBus second). Both hosts share `linux/common/src/chime_bridge.*`, the
-`core.imedict` lexicon, and `config.toml`. The portable CPU rewrite model/worker and shared voice
-polish pipeline are also built on Linux. Remaining Linux follow-ups are community desktop
-testing (GNOME/Wayland and Qt apps), optional CPU rerank tuning on full-size models, Linux voice
-worker integration, and frontend integration for voice/rewrite (Phase 5 follow-ups).
+`core.imedict` lexicon, and `config.toml`. The portable CPU rewrite model/worker, voice worker +
+FFI protocol path, and shared voice polish pipeline are also built on Linux. Remaining Linux
+follow-ups are community desktop testing (GNOME/Wayland and Qt apps), optional CPU rerank tuning on
+full-size models, and frontend integration for voice/rewrite UI (Phase 5 follow-ups).
