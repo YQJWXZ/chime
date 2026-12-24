@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 
 use chime_compute::ComputeError;
 use chime_tensor::{ModelConfig, load_tensor_f32};
+use rayon::prelude::*;
 use safetensors::SafeTensors;
 use serde::Deserialize;
 
@@ -36,7 +37,8 @@ struct LoraPair {
     out_dim: usize,
     scale: f32,
     a: Vec<f32>,
-    b: Vec<f32>,
+    /// `lora_B` stored transposed as `[rank, out_dim]` for vectorized row axpy updates.
+    b_t: Vec<f32>,
 }
 
 impl LoraPair {
@@ -80,33 +82,48 @@ impl LoraPair {
                 "`{prefix}` LoRA tensor element count mismatch"
             )));
         }
+        let mut b_t = vec![0.0f32; rank * out_dim];
+        for o in 0..out_dim {
+            for r in 0..rank {
+                b_t[r * out_dim + o] = b_data[o * rank + r];
+            }
+        }
         Ok(Some(Self {
             rank,
             in_dim,
             out_dim,
             scale,
             a: a_data,
-            b: b_data,
+            b_t,
         }))
     }
 
     fn apply(&self, x: &[f32], y: &mut [f32]) {
+        let mut latent = [0.0f32; 64];
+        let latent = if self.rank <= latent.len() {
+            &mut latent[..self.rank]
+        } else {
+            return self.apply_slow(x, y);
+        };
+        for r in 0..self.rank {
+            let row = &self.a[r * self.in_dim..(r + 1) * self.in_dim];
+            latent[r] = crate::simd::dot_dense(row, x);
+        }
+        for r in 0..self.rank {
+            let row = &self.b_t[r * self.out_dim..(r + 1) * self.out_dim];
+            crate::simd::axpy(&mut y[..self.out_dim], row, latent[r] * self.scale);
+        }
+    }
+
+    fn apply_slow(&self, x: &[f32], y: &mut [f32]) {
         let mut latent = vec![0.0f32; self.rank];
         for r in 0..self.rank {
             let row = &self.a[r * self.in_dim..(r + 1) * self.in_dim];
-            let mut sum = 0.0f32;
-            for (&a, &x) in row.iter().zip(x) {
-                sum += a * x;
-            }
-            latent[r] = sum;
+            latent[r] = crate::simd::dot_dense(row, x);
         }
-        for o in 0..self.out_dim {
-            let row = &self.b[o * self.rank..(o + 1) * self.rank];
-            let mut sum = 0.0f32;
-            for (&b, &z) in row.iter().zip(&latent) {
-                sum += b * z;
-            }
-            y[o] += self.scale * sum;
+        for r in 0..self.rank {
+            let row = &self.b_t[r * self.out_dim..(r + 1) * self.out_dim];
+            crate::simd::axpy(&mut y[..self.out_dim], row, latent[r] * self.scale);
         }
     }
 }
@@ -224,8 +241,11 @@ impl CpuQwen3Generator {
                 dir.display()
             )));
         }
-        let model_bytes = fs::read(&model_path)?;
-        let st = SafeTensors::deserialize(&model_bytes)
+        let model_file = fs::File::open(&model_path)?;
+        // SAFETY: the model file is opened read-only and the mapping stays alive for the entire
+        // deserialization; all tensors are copied into owned buffers before this function returns.
+        let model_mmap = unsafe { memmap2::Mmap::map(&model_file)? };
+        let st = SafeTensors::deserialize(&model_mmap)
             .map_err(|e| ComputeError::Weights(format!("invalid model.safetensors: {e}")))?;
 
         let lora_path = dir.join("rewrite_lora.safetensors");
@@ -291,6 +311,12 @@ impl CpuQwen3Generator {
     ///
     /// Returns [`ComputeError::InvalidInput`] if `token` is outside the vocabulary.
     pub fn forward_token(&mut self, token: u32) -> Result<Vec<f32>, ComputeError> {
+        self.validate_token(token)?;
+        let hidden = self.embed.row(token as usize);
+        Ok(self.forward_hidden_inner(hidden))
+    }
+
+    fn validate_token(&self, token: u32) -> Result<(), ComputeError> {
         let vocab_size = u64::try_from(self.config.vocab_size).unwrap_or(u64::MAX);
         if u64::from(token) >= vocab_size {
             return Err(ComputeError::InvalidInput(format!(
@@ -298,29 +324,18 @@ impl CpuQwen3Generator {
                 self.config.vocab_size
             )));
         }
-        let hidden = self.embed.row(token as usize);
-        Ok(self.forward_hidden_inner(hidden))
+        Ok(())
     }
 
-    /// Runs one arbitrary hidden-state vector (for example an audio embedding) through the
-    /// decoder at the current cache position and returns full-vocabulary next-token logits.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ComputeError::InvalidInput`] if `hidden.len()` does not match `hidden_size`.
-    pub(crate) fn forward_hidden(&mut self, hidden: Vec<f32>) -> Result<Vec<f32>, ComputeError> {
-        if hidden.len() != self.config.hidden_size {
-            return Err(ComputeError::InvalidInput(format!(
-                "hidden vector length {} does not match hidden_size {}",
-                hidden.len(),
-                self.config.hidden_size
-            )));
-        }
-        Ok(self.forward_hidden_inner(hidden))
+    fn forward_hidden_inner(&mut self, hidden: Vec<f32>) -> Vec<f32> {
+        let hidden = self.forward_hidden_body(hidden);
+        self.position += 1;
+        let normed = rms_norm(&hidden, &self.final_norm, self.config.rms_norm_eps);
+        self.lm_head.matvec(&normed)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn forward_hidden_inner(&mut self, mut hidden: Vec<f32>) -> Vec<f32> {
+    fn forward_hidden_body(&mut self, mut hidden: Vec<f32>) -> Vec<f32> {
         let position = self.position;
         let eps = self.config.rms_norm_eps;
         let n_heads = self.config.num_attention_heads;
@@ -387,8 +402,261 @@ impl CpuQwen3Generator {
             }
         }
 
-        self.position += 1;
-        let normed = rms_norm(&hidden, &self.final_norm, eps);
+        hidden
+    }
+
+    /// Runs a chunk of already-embedded hidden vectors `[batch, hidden]` through every layer
+    /// using batched linear projections while appending their keys/values to the incremental KV
+    /// cache. Tokens within a chunk attend causally to the cached prefix and earlier chunk
+    /// tokens. Returns the resulting hidden matrix `[batch, hidden]` without applying the final
+    /// norm or vocabulary head.
+    #[allow(clippy::too_many_lines)]
+    fn forward_hidden_chunk(&mut self, mut hidden: Vec<f32>, batch: usize) -> Vec<f32> {
+        let d = self.config.hidden_size;
+        let eps = self.config.rms_norm_eps;
+        let n_heads = self.config.num_attention_heads;
+        let n_kv = self.config.num_key_value_heads;
+        let head_dim = self.head_dim;
+        let kv_dim = self.kv_dim;
+        let q_dim = self.q_dim;
+        let base_pos = self.position;
+        debug_assert_eq!(hidden.len(), batch * d);
+
+        for layer_idx in 0..self.layers.len() {
+            let layer = &self.layers[layer_idx];
+            let mut normed = vec![0.0f32; batch * d];
+            for b in 0..batch {
+                let row = rms_norm(&hidden[b * d..(b + 1) * d], &layer.input_norm, eps);
+                normed[b * d..(b + 1) * d].copy_from_slice(&row);
+            }
+            let mut q = layer.q_proj.matmul_batched(&normed, batch);
+            if let Some(lora) = &layer.lora.q {
+                for b in 0..batch {
+                    lora.apply(
+                        &normed[b * d..(b + 1) * d],
+                        &mut q[b * q_dim..(b + 1) * q_dim],
+                    );
+                }
+            }
+            if let Some(weight) = &layer.q_norm {
+                for b in 0..batch {
+                    apply_head_rms_norm(
+                        &mut q[b * q_dim..(b + 1) * q_dim],
+                        n_heads,
+                        head_dim,
+                        weight,
+                        eps,
+                    );
+                }
+            }
+            for b in 0..batch {
+                apply_rope(
+                    &mut q[b * q_dim..(b + 1) * q_dim],
+                    n_heads,
+                    head_dim,
+                    &self.rope_freqs,
+                    base_pos + b,
+                );
+            }
+
+            let mut k = layer.k_proj.matmul_batched(&normed, batch);
+            if let Some(lora) = &layer.lora.k {
+                for b in 0..batch {
+                    lora.apply(
+                        &normed[b * d..(b + 1) * d],
+                        &mut k[b * kv_dim..(b + 1) * kv_dim],
+                    );
+                }
+            }
+            if let Some(weight) = &layer.k_norm {
+                for b in 0..batch {
+                    apply_head_rms_norm(
+                        &mut k[b * kv_dim..(b + 1) * kv_dim],
+                        n_kv,
+                        head_dim,
+                        weight,
+                        eps,
+                    );
+                }
+            }
+            for b in 0..batch {
+                apply_rope(
+                    &mut k[b * kv_dim..(b + 1) * kv_dim],
+                    n_kv,
+                    head_dim,
+                    &self.rope_freqs,
+                    base_pos + b,
+                );
+            }
+
+            let mut v = layer.v_proj.matmul_batched(&normed, batch);
+            if let Some(lora) = &layer.lora.v {
+                for b in 0..batch {
+                    lora.apply(
+                        &normed[b * d..(b + 1) * d],
+                        &mut v[b * kv_dim..(b + 1) * kv_dim],
+                    );
+                }
+            }
+            self.keys[layer_idx].extend_from_slice(&k);
+            self.values[layer_idx].extend_from_slice(&v);
+
+            let mut attn = vec![0.0f32; batch * q_dim];
+            {
+                let keys = &self.keys[layer_idx];
+                let values = &self.values[layer_idx];
+                let scale = 1.0 / sqrt_f32(head_dim);
+                if batch == 1 {
+                    let out = attention_at(
+                        &q[..q_dim],
+                        keys,
+                        values,
+                        base_pos + 1,
+                        n_heads,
+                        n_kv,
+                        head_dim,
+                        scale,
+                    );
+                    attn.copy_from_slice(&out);
+                } else {
+                    attn.par_chunks_mut(q_dim).enumerate().for_each(|(b, dst)| {
+                        let out = attention_at(
+                            &q[b * q_dim..(b + 1) * q_dim],
+                            keys,
+                            values,
+                            base_pos + b + 1,
+                            n_heads,
+                            n_kv,
+                            head_dim,
+                            scale,
+                        );
+                        dst.copy_from_slice(&out);
+                    });
+                }
+            }
+
+            let mut delta = layer.o_proj.matmul_batched(&attn, batch);
+            if let Some(lora) = &layer.lora.o {
+                for b in 0..batch {
+                    lora.apply(
+                        &attn[b * q_dim..(b + 1) * q_dim],
+                        &mut delta[b * d..(b + 1) * d],
+                    );
+                }
+            }
+            for (h, delta) in hidden.iter_mut().zip(&delta) {
+                *h += *delta;
+            }
+
+            let mut normed = vec![0.0f32; batch * d];
+            for b in 0..batch {
+                let row = rms_norm(&hidden[b * d..(b + 1) * d], &layer.post_norm, eps);
+                normed[b * d..(b + 1) * d].copy_from_slice(&row);
+            }
+            let inter = self.config.intermediate_size;
+            let mut gate = layer.gate_proj.matmul_batched(&normed, batch);
+            if let Some(lora) = &layer.lora.gate {
+                for b in 0..batch {
+                    lora.apply(
+                        &normed[b * d..(b + 1) * d],
+                        &mut gate[b * inter..(b + 1) * inter],
+                    );
+                }
+            }
+            let mut up = layer.up_proj.matmul_batched(&normed, batch);
+            if let Some(lora) = &layer.lora.up {
+                for b in 0..batch {
+                    lora.apply(
+                        &normed[b * d..(b + 1) * d],
+                        &mut up[b * inter..(b + 1) * inter],
+                    );
+                }
+            }
+            let mut mlp = vec![0.0f32; batch * inter];
+            mlp.par_iter_mut()
+                .zip(&gate)
+                .zip(&up)
+                .for_each(|((slot, &g), &u)| {
+                    let silu = g / (1.0 + (-g).exp());
+                    *slot = silu * u;
+                });
+            let mut down = layer.down_proj.matmul_batched(&mlp, batch);
+            if let Some(lora) = &layer.lora.down {
+                for b in 0..batch {
+                    lora.apply(
+                        &mlp[b * inter..(b + 1) * inter],
+                        &mut down[b * d..(b + 1) * d],
+                    );
+                }
+            }
+            for (h, d) in hidden.iter_mut().zip(&down) {
+                *h += *d;
+            }
+        }
+
+        self.position += batch;
+        hidden
+    }
+
+    /// Appends a batch of precomputed hidden vectors (for example ASR audio frames) to the KV
+    /// cache and returns the final hidden vector produced for the last batch element.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError::InvalidInput`] if `hidden.len() != batch * hidden_size` or `batch`
+    /// is zero.
+    pub(crate) fn forward_hidden_batch(
+        &mut self,
+        hidden: &[f32],
+        batch: usize,
+    ) -> Result<Vec<f32>, ComputeError> {
+        let d = self.config.hidden_size;
+        if batch == 0 || hidden.len() != batch.saturating_mul(d) {
+            return Err(ComputeError::InvalidInput(format!(
+                "hidden batch length {} does not match batch {batch} * hidden_size {d}",
+                hidden.len()
+            )));
+        }
+        let out = self.forward_hidden_chunk(hidden.to_vec(), batch);
+        Ok(out[(batch - 1) * d..batch * d].to_vec())
+    }
+
+    /// Runs token IDs through the decoder in chunks without applying the vocabulary head and
+    /// returns the final hidden vector. The caller must reset the cache beforehand when starting
+    /// a fresh sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError::InvalidInput`] if `tokens` is empty or any token is out of range.
+    pub(crate) fn forward_tokens_hidden(
+        &mut self,
+        tokens: &[u32],
+    ) -> Result<Vec<f32>, ComputeError> {
+        const TOKEN_CHUNK: usize = 16;
+        if tokens.is_empty() {
+            return Err(ComputeError::InvalidInput(
+                "tokens must not be empty".to_owned(),
+            ));
+        }
+        for &token in tokens {
+            self.validate_token(token)?;
+        }
+        let d = self.config.hidden_size;
+        let mut last = Vec::new();
+        for chunk in tokens.chunks(TOKEN_CHUNK) {
+            let mut hidden = Vec::with_capacity(chunk.len() * d);
+            for &token in chunk {
+                hidden.extend_from_slice(&self.embed.row(token as usize));
+            }
+            let out = self.forward_hidden_chunk(hidden, chunk.len());
+            last = out[(chunk.len() - 1) * d..chunk.len() * d].to_vec();
+        }
+        Ok(last)
+    }
+
+    /// Applies the final `RMSNorm` and vocabulary projection to one hidden vector.
+    pub(crate) fn logits_from_hidden(&self, hidden: &[f32]) -> Vec<f32> {
+        let normed = rms_norm(hidden, &self.final_norm, self.config.rms_norm_eps);
         self.lm_head.matvec(&normed)
     }
 
@@ -404,12 +672,12 @@ impl CpuQwen3Generator {
                 "prompt_tokens must not be empty".to_owned(),
             ));
         }
-        self.reset_cache();
-        let mut logits = Vec::new();
         for &token in prompt_tokens {
-            logits = self.forward_token(token)?;
+            self.validate_token(token)?;
         }
-        Ok(logits)
+        self.reset_cache();
+        let hidden = self.forward_tokens_hidden(prompt_tokens)?;
+        Ok(self.logits_from_hidden(&hidden))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -420,43 +688,16 @@ impl CpuQwen3Generator {
         v_cache: &[f32],
         position: usize,
     ) -> Vec<f32> {
-        let n_heads = self.config.num_attention_heads;
-        let n_kv = self.config.num_key_value_heads;
-        let head_dim = self.head_dim;
-        let kv_dim = self.kv_dim;
-        let heads_per_kv = n_heads / n_kv;
-        let scale = 1.0 / sqrt_f32(head_dim);
-        let mut out = vec![0.0f32; self.q_dim];
-        let mut scores = vec![0.0f32; position + 1];
-
-        for h in 0..n_heads {
-            let kvh = h / heads_per_kv;
-            let qh = &q[h * head_dim..(h + 1) * head_dim];
-            for (s, score_slot) in scores.iter_mut().enumerate() {
-                let kh = &k_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
-                let mut dot = 0.0f32;
-                for (&qv, &kv) in qh.iter().zip(kh) {
-                    dot += qv * kv;
-                }
-                *score_slot = dot * scale;
-            }
-            let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let mut denom = 0.0f32;
-            for score in &mut scores {
-                *score = (*score - max).exp();
-                denom += *score;
-            }
-            let inv = 1.0 / denom;
-            let out_head = &mut out[h * head_dim..(h + 1) * head_dim];
-            for (s, &w) in scores.iter().enumerate() {
-                let weight = w * inv;
-                let vh = &v_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
-                for (slot, &v) in out_head.iter_mut().zip(vh) {
-                    *slot += v * weight;
-                }
-            }
-        }
-        out
+        attention_at(
+            q,
+            k_cache,
+            v_cache,
+            position + 1,
+            self.config.num_attention_heads,
+            self.config.num_key_value_heads,
+            self.head_dim,
+            1.0 / sqrt_f32(self.head_dim),
+        )
     }
 
     #[allow(clippy::too_many_lines)]
@@ -629,4 +870,45 @@ fn parse_lora_scale(dir: &Path) -> Result<f32, ComputeError> {
         return Ok(alpha / rank);
     }
     Ok(1.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attention_at(
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    n_keys: usize,
+    n_heads: usize,
+    n_kv: usize,
+    head_dim: usize,
+    scale: f32,
+) -> Vec<f32> {
+    let kv_dim = n_kv * head_dim;
+    let heads_per_kv = n_heads / n_kv;
+    let mut out = vec![0.0f32; n_heads * head_dim];
+    let mut scores = vec![0.0f32; n_keys];
+    for h in 0..n_heads {
+        let kvh = h / heads_per_kv;
+        let qh = &q[h * head_dim..(h + 1) * head_dim];
+        for (s, score_slot) in scores.iter_mut().enumerate() {
+            let kh = &k_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
+            *score_slot = crate::simd::dot_dense(qh, kh) * scale;
+        }
+        let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut denom = 0.0f32;
+        for score in &mut scores {
+            *score = (*score - max).exp();
+            denom += *score;
+        }
+        let inv = 1.0 / denom;
+        let out_head = &mut out[h * head_dim..(h + 1) * head_dim];
+        for (s, &w) in scores.iter().enumerate() {
+            let weight = w * inv;
+            let vh = &v_cache[s * kv_dim + kvh * head_dim..s * kv_dim + (kvh + 1) * head_dim];
+            for (slot, &v) in out_head.iter_mut().zip(vh) {
+                *slot += v * weight;
+            }
+        }
+    }
+    out
 }

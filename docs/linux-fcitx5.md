@@ -308,10 +308,11 @@ file, and `packaging/linux/README.md` documents the same setup.
   thread. Missing or invalid bundles fall back to Stage-1 automatically. Pinyin-conditioned
   (`pinyin_char_v1`) bundles are not supported by this plain-text scoring path.
 - **CPU rerank benchmark**: on the full v0.30.0 base bundle (Qwen3 12L, hidden 1024, 4-bit
-  group-64 affine weights, vocab 36864), the `bench_rerank` example on a Ryzen 7 4800H baseline
-  build reports ~467 ms load, ~234 ms for a warm same-prefix batch (10-token prefix, 6
-  candidates), and ~470 ms after a changed prefix. Scores still execute on a single worker
-  thread; keystrokes remain on the Stage-1 path while a batch runs.
+  group-64 affine weights, vocab 36864), the `bench_rerank` example on a Ryzen 7 4800H release
+  build reports ~256 ms load, ~66 ms for a warm same-prefix batch (10-token prefix, 6 candidates),
+  and ~120–147 ms after a changed prefix. Quantized linear algebra uses runtime-dispatched
+  AVX2/FMA with rayon row parallelism and a portable scalar fallback; keystrokes remain on the
+  Stage-1 path while a batch runs.
 - **Voice dictation and selected-text rewrite (CPU backend)**: frontends now wire hold-to-talk
   voice dictation and primary-selection rewrite through the shared Linux voice host and bundled
   `chime-voice-worker` / `chime-rewrite-worker` binaries. Install the rerank, voice, and rewrite
@@ -323,11 +324,12 @@ file, and `packaging/linux/README.md` documents the same setup.
   rewrite relies on the X11/Wayland primary selection; apps that do not expose a selection there
   require `CHIME_PRIMARY_SELECTION_CMD`. Voice wake delivery uses `EventDispatcher` on Fcitx5
   `>= 5.1.9` and the same 25 ms main-loop polling fallback on older builds.
-- **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H, the standard 0.6B
-  voice pack takes ~12 s to transcribe a 2 s utterance and selected-text rewrite takes ~65–86 s
-  end to end (see [`docs/linux-acceptance.md`](linux-acceptance.md)). This is a known performance
-  blocker of the single-threaded CPU backend, not a correctness failure; real-model headless
-  acceptance passes 17 checks on Fcitx5 and 14 on IBus.
+- **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H release build, the
+  standard 0.6B voice pack transcribes a ~2 s utterance in ~1.4–1.6 s and selected-text rewrite
+  takes ~11–13 s end to end (see [`docs/linux-acceptance.md`](linux-acceptance.md)). Runtime uses
+  AVX2/FMA kernels when available with a portable scalar fallback, rayon row parallelism, chunked
+  batched prefill, and batched audio/decoder frames; a 128-token rewrite prefill is ~3.2 s
+  (`bench_generate`). Real-model headless acceptance passes 17 checks on Fcitx5 and 14 on IBus.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact

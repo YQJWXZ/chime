@@ -130,18 +130,39 @@ Worker binaries default to `target/release/chime-{voice,rewrite}-worker` and can
   rewrite, Escape cancel). Dictation commit latency was `13.84 s` cold / `12.99 s` warm and
   selected-text rewrite took `67.64 s` on the single-threaded CPU backend.
 
+## Portable CPU performance optimization (2026-12-24)
+
+The pre-optimization measurements above were taken with the original single-threaded, scalar
+portable CPU backend. The backend now uses runtime-dispatched x86-64 AVX2/FMA kernels with a
+portable scalar fallback, rayon row-level parallelism, chunked batched prefill, batched audio
+encoder/ASR decoder frames, and mmap + parallel 4/8-bit weight unpacking on model load.
+
+Measurements on a Ryzen 7 4800H (16 logical CPUs, release build), noting noticeable run-to-run
+variance on this laptop:
+
+| Path | Before | After |
+| --- | --- | --- |
+| Rewrite prefill, 128 tokens (`bench_generate`) | ~10.95 s (`~86 ms/token`) | ~3.2–3.3 s (`~25 ms/token`) |
+| Rewrite decode | ~96.8 ms/token | ~89 ms/token |
+| Rewrite worker model load | ~6.1–6.7 s | ~2.6–2.7 s |
+| Rewrite worker generation, 16 tokens | `48–56 s` (TTFT `42–48 s`) | ~5.1–5.2 s (TTFT `3.5–3.8 s`) |
+| Rewrite end-to-end, Fcitx5 real model | `65–86 s` | `~11–13 s` |
+| Voice dictation, 1.99 s clip | `~12–13 s` | `~1.4–1.6 s` |
+| Rerank `bench_rerank` warm same prefix | `~234 ms` | `~66–67 ms` |
+| Rerank `bench_rerank` changed prefix | `~470 ms` | `~135–147 ms` |
+
+Post-optimization real-model acceptance: Fcitx5 **17/17 checks passed** (dictation `1.42–1.58 s`,
+rewrite `11.20–13.30 s` across runs) and IBus **14/14 checks passed**. Results are still
+greedy/sampling-dependent where noted; this optimization improves latency without changing the
+portable CPU capability boundary (final-only voice output, no in-app model downloader).
+
 ## Findings and follow-ups
 
-1. **Performance is the current blocker for usable voice/rewrite parity.**
-   - A 2 s utterance waits ~12 s; selected-text rewrite waits ~65–86 s.
-   - Root causes: the pure-Rust CPU backend is single-threaded; quantized GEMV/dequantization is
-     scalar; prefill runs one token at a time (a ~100+ token rewrite prompt costs tens of seconds
-     before the first output token). Voice ASR has the same single-thread per-token cost plus the
-     audio encoder.
-   - Follow-up options: multithreaded GEMV across rows, batched prefill, SIMD/weight repacking
-     (portable intrinsics or an external optimized GEMM backend), and/or smaller/quantized rewrite
-     models. Until then, document these latencies clearly and consider disabling voice/rewrite CPU
-     paths by default on slower machines.
+1. **CPU voice/rewrite latency is materially reduced, but remains heavier than Apple Silicon MLX.**
+   - On the reference Ryzen 7 4800H, dictation is now ~1.5 s and selected-text rewrite ~11–13 s
+     end to end; further gains would need faster batched GEMM/weight layouts (or escalating to an
+     external optimized kernel backend), and/or smaller/quantized rewrite models. Low-core-count
+     hosts without AVX2/FMA fall back to portable scalar kernels and will be slower.
 
 2. **Interactive real-desktop verification still needs a rebuilt/installed system package.**
    - On this host the running desktop Fcitx5 uses an older installed

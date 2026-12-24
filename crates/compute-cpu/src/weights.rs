@@ -3,9 +3,10 @@
 use std::fmt;
 
 use chime_tensor::load_tensor_f32;
+use rayon::prelude::*;
 use safetensors::{Dtype, SafeTensors};
 
-use crate::ComputeError;
+use crate::{ComputeError, simd};
 
 /// A row-major linear projection `[rows, cols]` stored either densely in `f32` or as MLX
 /// affine-quantized weights unpacked once at load into one byte per element (4-bit or 8-bit)
@@ -22,7 +23,10 @@ pub(crate) enum LinearWeights {
         cols: usize,
         bits: usize,
         group_size: usize,
-        codes: Vec<u8>,
+        /// Row-major packed bytes: 4-bit codes pack two per byte (low nibble first), 8-bit codes
+        /// store one byte per element. Keeping weights packed halves memory traffic for 4-bit
+        /// models instead of expanding them to one byte per element.
+        data: Vec<u8>,
         scales: Vec<f32>,
         biases: Vec<f32>,
     },
@@ -135,11 +139,7 @@ impl LinearWeights {
                 data.len()
             )));
         }
-        let mut words = Vec::with_capacity(rows * words_per_row);
-        for chunk in data.as_chunks::<4>().0 {
-            words.push(u32::from_le_bytes(*chunk));
-        }
-        let codes = unpack_words(&words, bits);
+        let codes = unpack_raw_quant(view.data(), bits);
         debug_assert_eq!(codes.len(), rows * cols);
 
         let scales_name = format!("{prefix}.scales");
@@ -165,7 +165,7 @@ impl LinearWeights {
             cols,
             bits,
             group_size,
-            codes,
+            data: codes,
             scales,
             biases,
         })
@@ -190,9 +190,33 @@ impl LinearWeights {
             Self::Dense { rows, cols, data } => {
                 debug_assert_eq!(x.len(), *cols);
                 let mut out = vec![0.0f32; *rows];
-                for (r, slot) in out.iter_mut().enumerate() {
-                    let row = &data[r * cols..(r + 1) * cols];
-                    *slot = dense_dot(row, x);
+                let parallel = use_parallel_rows(*rows, *cols);
+                #[cfg(target_arch = "x86_64")]
+                if simd::has_avx2_fma() {
+                    let dot = |r: usize| {
+                        let row = &data[r * cols..(r + 1) * cols];
+                        // SAFETY: AVX2 and FMA were detected above; row and x lengths match.
+                        unsafe { simd::dense_dot_avx2(row, x) }
+                    };
+                    if parallel {
+                        out.par_iter_mut()
+                            .enumerate()
+                            .for_each(|(r, slot)| *slot = dot(r));
+                    } else {
+                        for (r, slot) in out.iter_mut().enumerate() {
+                            *slot = dot(r);
+                        }
+                    }
+                    return out;
+                }
+                if parallel {
+                    out.par_iter_mut().enumerate().for_each(|(r, slot)| {
+                        *slot = dense_dot(&data[r * cols..(r + 1) * cols], x);
+                    });
+                } else {
+                    for (r, slot) in out.iter_mut().enumerate() {
+                        *slot = dense_dot(&data[r * cols..(r + 1) * cols], x);
+                    }
                 }
                 out
             }
@@ -200,7 +224,7 @@ impl LinearWeights {
                 rows,
                 cols,
                 group_size,
-                codes,
+                data,
                 scales,
                 biases,
                 ..
@@ -211,10 +235,231 @@ impl LinearWeights {
                     .map(|group| group.iter().sum())
                     .collect();
                 let mut out = vec![0.0f32; *rows];
-                for (r, slot) in out.iter_mut().enumerate() {
-                    *slot = quant_row_dot(r, *cols, *group_size, codes, scales, biases, x, &x_sums);
+                let parallel = use_parallel_rows(*rows, *cols);
+                #[cfg(target_arch = "x86_64")]
+                if simd::has_avx2_fma() {
+                    let dot = |r: usize| {
+                        // SAFETY: AVX2 and FMA were detected above; dimensions match by
+                        // construction of `LinearWeights::Quant`.
+                        unsafe {
+                            simd::quant_row_dot_avx2(
+                                r,
+                                *cols,
+                                *group_size,
+                                data,
+                                scales,
+                                biases,
+                                x,
+                                &x_sums,
+                            )
+                        }
+                    };
+                    if parallel {
+                        out.par_iter_mut()
+                            .enumerate()
+                            .for_each(|(r, slot)| *slot = dot(r));
+                    } else {
+                        for (r, slot) in out.iter_mut().enumerate() {
+                            *slot = dot(r);
+                        }
+                    }
+                    return out;
+                }
+                if parallel {
+                    out.par_iter_mut().enumerate().for_each(|(r, slot)| {
+                        *slot =
+                            quant_row_dot(r, *cols, *group_size, data, scales, biases, x, &x_sums);
+                    });
+                } else {
+                    for (r, slot) in out.iter_mut().enumerate() {
+                        *slot =
+                            quant_row_dot(r, *cols, *group_size, data, scales, biases, x, &x_sums);
+                    }
                 }
                 out
+            }
+        }
+    }
+
+    /// Returns `X @ weight^T`, where `x` is a row-major `[batch, cols]` matrix and the output is
+    /// row-major `[batch, rows]`. Work is tiled over rows so every packed weight row is read once
+    /// and reused across the batch, which makes prompt prefill and batched audio encoding less
+    /// memory-bandwidth bound.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn matmul_batched(&self, x: &[f32], batch: usize) -> Vec<f32> {
+        if batch == 0 {
+            return Vec::new();
+        }
+        if batch == 1 {
+            return self.matvec(x);
+        }
+        match self {
+            Self::Dense { rows, cols, data } => {
+                debug_assert_eq!(x.len(), batch * cols);
+                let mut tmp = vec![0.0f32; rows * batch];
+                let row_block = matmul_row_block(*rows, *cols, batch);
+                let parallel = use_parallel_batched(*rows, *cols, batch);
+                #[cfg(target_arch = "x86_64")]
+                if simd::has_avx2_fma() {
+                    let rows_per_chunk = row_block;
+                    if parallel {
+                        tmp.par_chunks_mut(rows_per_chunk * batch)
+                            .enumerate()
+                            .for_each(|(chunk_idx, chunk)| {
+                                let r0 = chunk_idx * rows_per_chunk;
+                                for (local_r, out_row) in chunk.chunks_mut(batch).enumerate() {
+                                    let r = r0 + local_r;
+                                    let row = &data[r * cols..(r + 1) * cols];
+                                    for (b, slot) in out_row.iter_mut().enumerate() {
+                                        let xb = &x[b * cols..(b + 1) * cols];
+                                        // SAFETY: AVX2/FMA checked above; dimensions match.
+                                        *slot = unsafe { simd::dense_dot_avx2(row, xb) };
+                                    }
+                                }
+                            });
+                    } else {
+                        for (r, out_row) in tmp.chunks_mut(batch).enumerate() {
+                            let row = &data[r * cols..(r + 1) * cols];
+                            for (b, slot) in out_row.iter_mut().enumerate() {
+                                let xb = &x[b * cols..(b + 1) * cols];
+                                // SAFETY: AVX2/FMA checked above; dimensions match.
+                                *slot = unsafe { simd::dense_dot_avx2(row, xb) };
+                            }
+                        }
+                    }
+                    return transpose_rows_batch(&tmp, *rows, batch);
+                }
+                if parallel {
+                    tmp.par_chunks_mut(row_block * batch).enumerate().for_each(
+                        |(chunk_idx, chunk)| {
+                            let r0 = chunk_idx * row_block;
+                            for (local_r, out_row) in chunk.chunks_mut(batch).enumerate() {
+                                let r = r0 + local_r;
+                                let row = &data[r * cols..(r + 1) * cols];
+                                for (b, slot) in out_row.iter_mut().enumerate() {
+                                    *slot = dense_dot(row, &x[b * cols..(b + 1) * cols]);
+                                }
+                            }
+                        },
+                    );
+                } else {
+                    for (r, out_row) in tmp.chunks_mut(batch).enumerate() {
+                        let row = &data[r * cols..(r + 1) * cols];
+                        for (b, slot) in out_row.iter_mut().enumerate() {
+                            *slot = dense_dot(row, &x[b * cols..(b + 1) * cols]);
+                        }
+                    }
+                }
+                transpose_rows_batch(&tmp, *rows, batch)
+            }
+            Self::Quant {
+                rows,
+                cols,
+                group_size,
+                data,
+                scales,
+                biases,
+                ..
+            } => {
+                debug_assert_eq!(x.len(), batch * cols);
+                let n_groups = cols / group_size;
+                let mut x_sums = vec![0.0f32; batch * n_groups];
+                for b in 0..batch {
+                    let xb = &x[b * cols..(b + 1) * cols];
+                    for (g, group) in xb.chunks_exact(*group_size).enumerate() {
+                        x_sums[b * n_groups + g] = group.iter().sum();
+                    }
+                }
+                let mut tmp = vec![0.0f32; rows * batch];
+                let row_block = matmul_row_block(*rows, *cols, batch);
+                let parallel = use_parallel_batched(*rows, *cols, batch);
+                #[cfg(target_arch = "x86_64")]
+                if simd::has_avx2_fma() {
+                    if parallel && batch >= 8 {
+                        let rows_per_chunk = row_block;
+                        tmp.par_chunks_mut(rows_per_chunk * batch)
+                            .enumerate()
+                            .for_each(|(chunk_idx, chunk)| {
+                                let r0 = chunk_idx * rows_per_chunk;
+                                let rows_here = chunk.len() / batch;
+                                // SAFETY: AVX2/FMA checked above; dimensions match.
+                                unsafe {
+                                    simd::quant_rows_batch_avx2(
+                                        r0,
+                                        r0 + rows_here,
+                                        *cols,
+                                        *group_size,
+                                        data,
+                                        scales,
+                                        biases,
+                                        x,
+                                        &x_sums,
+                                        batch,
+                                        chunk,
+                                    );
+                                }
+                            });
+                    } else {
+                        for (r, out_row) in tmp.chunks_mut(batch).enumerate() {
+                            for (b, slot) in out_row.iter_mut().enumerate() {
+                                let xb = &x[b * cols..(b + 1) * cols];
+                                let sums = &x_sums[b * n_groups..(b + 1) * n_groups];
+                                // SAFETY: AVX2/FMA checked above; dimensions match.
+                                *slot = unsafe {
+                                    simd::quant_row_dot_avx2(
+                                        r,
+                                        *cols,
+                                        *group_size,
+                                        data,
+                                        scales,
+                                        biases,
+                                        xb,
+                                        sums,
+                                    )
+                                };
+                            }
+                        }
+                    }
+                    return transpose_rows_batch(&tmp, *rows, batch);
+                }
+                if parallel {
+                    tmp.par_chunks_mut(row_block * batch).enumerate().for_each(
+                        |(chunk_idx, chunk)| {
+                            let r0 = chunk_idx * row_block;
+                            for (local_r, out_row) in chunk.chunks_mut(batch).enumerate() {
+                                let r = r0 + local_r;
+                                for (b, slot) in out_row.iter_mut().enumerate() {
+                                    *slot = quant_row_dot(
+                                        r,
+                                        *cols,
+                                        *group_size,
+                                        data,
+                                        scales,
+                                        biases,
+                                        &x[b * cols..(b + 1) * cols],
+                                        &x_sums[b * n_groups..(b + 1) * n_groups],
+                                    );
+                                }
+                            }
+                        },
+                    );
+                } else {
+                    for (r, out_row) in tmp.chunks_mut(batch).enumerate() {
+                        for (b, slot) in out_row.iter_mut().enumerate() {
+                            *slot = quant_row_dot(
+                                r,
+                                *cols,
+                                *group_size,
+                                data,
+                                scales,
+                                biases,
+                                &x[b * cols..(b + 1) * cols],
+                                &x_sums[b * n_groups..(b + 1) * n_groups],
+                            );
+                        }
+                    }
+                }
+                transpose_rows_batch(&tmp, *rows, batch)
             }
         }
     }
@@ -224,12 +469,18 @@ impl LinearWeights {
         match self {
             Self::Dense { cols, data, .. } => {
                 debug_assert_eq!(x.len(), *cols);
-                dense_dot(&data[row * cols..(row + 1) * cols], x)
+                let row_slice = &data[row * cols..(row + 1) * cols];
+                #[cfg(target_arch = "x86_64")]
+                if simd::has_avx2_fma() {
+                    // SAFETY: AVX2 and FMA were detected above; lengths match.
+                    return unsafe { simd::dense_dot_avx2(row_slice, x) };
+                }
+                dense_dot(row_slice, x)
             }
             Self::Quant {
                 cols,
                 group_size,
-                codes,
+                data,
                 scales,
                 biases,
                 ..
@@ -239,7 +490,23 @@ impl LinearWeights {
                     .chunks_exact(*group_size)
                     .map(|group| group.iter().sum())
                     .collect();
-                quant_row_dot(row, *cols, *group_size, codes, scales, biases, x, &x_sums)
+                #[cfg(target_arch = "x86_64")]
+                if simd::has_avx2_fma() {
+                    // SAFETY: AVX2 and FMA were detected above; dimensions match.
+                    return unsafe {
+                        simd::quant_row_dot_avx2(
+                            row,
+                            *cols,
+                            *group_size,
+                            data,
+                            scales,
+                            biases,
+                            x,
+                            &x_sums,
+                        )
+                    };
+                }
+                quant_row_dot(row, *cols, *group_size, data, scales, biases, x, &x_sums)
             }
         }
     }
@@ -251,18 +518,21 @@ impl LinearWeights {
             Self::Quant {
                 cols,
                 group_size,
-                codes,
+                data,
                 scales,
                 biases,
                 ..
             } => {
                 let n_groups = cols / group_size;
-                let row_codes = &codes[row * cols..(row + 1) * cols];
+                let row_data = &data[row * cols..(row + 1) * cols];
                 let mut out = vec![0.0f32; *cols];
-                for (c, slot) in out.iter_mut().enumerate() {
-                    let g = c / group_size;
-                    *slot = f32::from(row_codes[c]) * scales[row * n_groups + g]
-                        + biases[row * n_groups + g];
+                let scale_row = &scales[row * n_groups..(row + 1) * n_groups];
+                let bias_row = &biases[row * n_groups..(row + 1) * n_groups];
+                for (g, (&s, &b)) in scale_row.iter().zip(bias_row).enumerate() {
+                    let col = g * group_size;
+                    for j in 0..*group_size {
+                        out[col + j] = f32::from(row_data[col + j]) * s + b;
+                    }
                 }
                 out
             }
@@ -270,10 +540,45 @@ impl LinearWeights {
     }
 }
 
+/// Returns `true` when a matvec has enough work to amortize distributing rows over the Rayon
+/// pool. Tiny synthetic/test matrices stay sequential and avoid thread-pool overhead.
+fn use_parallel_rows(rows: usize, cols: usize) -> bool {
+    rows >= 32
+        && cols >= 128
+        && rows.saturating_mul(cols) >= (1 << 18)
+        && rayon::current_num_threads() > 1
+}
+
+fn matmul_row_block(rows: usize, cols: usize, batch: usize) -> usize {
+    let threads = rayon::current_num_threads().max(1);
+    let target_tasks = threads.saturating_mul(4);
+    let by_rows = rows / target_tasks.max(1);
+    let by_work = (1usize << 20) / (cols.saturating_mul(batch).max(1));
+    by_rows.max(by_work).clamp(1, 64)
+}
+
+fn use_parallel_batched(rows: usize, cols: usize, batch: usize) -> bool {
+    rows >= 16
+        && cols >= 64
+        && rows.saturating_mul(cols).saturating_mul(batch) >= (1 << 18)
+        && rayon::current_num_threads() > 1
+}
+
+fn transpose_rows_batch(tmp: &[f32], rows: usize, batch: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows * batch];
+    for r in 0..rows {
+        let src = &tmp[r * batch..(r + 1) * batch];
+        for (b, &value) in src.iter().enumerate() {
+            out[b * rows + r] = value;
+        }
+    }
+    out
+}
+
 /// Four-way unrolled dense dot product: breaks the serial FMA dependency chain and lets LLVM
 /// vectorize the hot matvec loop.
 #[inline]
-fn dense_dot(row: &[f32], x: &[f32]) -> f32 {
+pub(crate) fn dense_dot(row: &[f32], x: &[f32]) -> f32 {
     let mut acc0 = 0.0f32;
     let mut acc1 = 0.0f32;
     let mut acc2 = 0.0f32;
@@ -293,33 +598,41 @@ fn dense_dot(row: &[f32], x: &[f32]) -> f32 {
     acc
 }
 
-/// Unpacks MLX affine-quantized `U32` weight words (little-endian nibbles/bytes, row-major)
-/// into one byte per element once at load time. Unpacked codes let the quantized matvec run
-/// as a branch-free auto-vectorizable `u8 * f32` dot product instead of a per-element bit
-/// extractor.
-fn unpack_words(words: &[u32], bits: usize) -> Vec<u8> {
-    let mut codes = Vec::with_capacity(words.len() * (32 / bits));
-    match bits {
-        4 => {
-            for &word in words {
-                for k in 0..8 {
-                    #[allow(clippy::cast_possible_truncation)]
-                    codes.push(((word >> (k * 4)) & 0xF) as u8);
+/// Unpacks MLX affine-quantized `U32` words (little-endian nibbles/bytes, row-major) from raw
+/// safetensors bytes into one byte per element, parallelized over large chunks so model loading
+/// does not serialize the unpack loop on one core.
+fn unpack_raw_quant(raw: &[u8], bits: usize) -> Vec<u8> {
+    const CHUNK_WORDS: usize = 8192;
+    let codes_per_word = 32 / bits;
+    let n_words = raw.len() / 4;
+    let mut codes = vec![0u8; n_words * codes_per_word];
+    if n_words == 0 {
+        return codes;
+    }
+    let codes_chunk = CHUNK_WORDS * codes_per_word;
+    codes
+        .par_chunks_mut(codes_chunk)
+        .zip(raw.par_chunks(CHUNK_WORDS * 4))
+        .for_each(|(out, raw_chunk)| {
+            for (wi, bytes) in raw_chunk.as_chunks::<4>().0.iter().enumerate() {
+                let bytes = *bytes;
+                let word = u32::from_le_bytes(bytes);
+                let base = wi * codes_per_word;
+                if bits == 4 {
+                    for k in 0..8 {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let code = ((word >> (k * 4)) & 0xF) as u8;
+                        out[base + k] = code;
+                    }
+                } else {
+                    out[base..base + 4].copy_from_slice(&bytes);
                 }
             }
-        }
-        8 => {
-            for &word in words {
-                codes.extend_from_slice(&word.to_le_bytes());
-            }
-        }
-        _ => {}
-    }
+        });
     codes
 }
 
-/// Four-way unrolled `u8` code × `f32` activation dot product. Unpacked codes keep the loop
-/// branch-free so LLVM auto-vectorizes it with portable baseline instructions.
+/// Scalar fallback for an eight-bit unpacked row dot product.
 #[inline]
 fn dot_u8_f32(codes: &[u8], x: &[f32]) -> f32 {
     let mut acc0 = 0.0f32;
@@ -374,11 +687,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unpack_words_packs_4_and_8_bit_naturally() {
-        let words = [0x7654_3210u32, 0xFEDC_BA98u32];
-        let codes4 = unpack_words(&words, 4);
+    fn unpack_raw_quant_unpacks_4_and_8_bit_naturally() {
+        let raw: Vec<u8> = [0x7654_3210u32, 0xFEDC_BA98u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let codes4 = unpack_raw_quant(&raw, 4);
         assert_eq!(codes4, (0u8..16).collect::<Vec<_>>());
-        let codes8 = unpack_words(&words, 8);
+        let codes8 = unpack_raw_quant(&raw, 8);
+        assert_eq!(codes8, raw);
         assert_eq!(codes8[0], 0x10);
         assert_eq!(codes8[7], 0xFE);
         assert_eq!(codes8.len(), 8);
@@ -406,7 +723,7 @@ mod tests {
             cols: 8,
             bits: 8,
             group_size: 4,
-            codes: vec![1, 2, 3, 4, 4, 3, 2, 1],
+            data: vec![1, 2, 3, 4, 4, 3, 2, 1],
             scales: vec![0.5, 0.25],
             biases: vec![0.0, 1.0],
         };
@@ -418,5 +735,26 @@ mod tests {
         let row = w.row(0);
         let dot: f32 = row.iter().zip(&x).map(|(a, b)| a * b).sum();
         assert!((dot - v).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quant_4bit_matvec_matches_dequantized_row() {
+        // Nibbles from one U32 word unpack to codes [0, 1, 2, 3, 4, 5, 6, 7].
+        let codes = unpack_raw_quant(&0x7654_3210u32.to_le_bytes(), 4);
+        let w = LinearWeights::Quant {
+            rows: 1,
+            cols: 8,
+            bits: 4,
+            group_size: 4,
+            data: codes,
+            scales: vec![0.5, 0.25],
+            biases: vec![0.0, 1.0],
+        };
+        assert_eq!(w.row(0), vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.25, 2.5, 2.75]);
+        let x = vec![1.0, 2.0, -1.0, 0.5, 0.25, 0.5, 1.0, -2.0];
+        let expected: f32 = w.row(0).iter().zip(&x).map(|(a, b)| a * b).sum();
+        let v = w.matvec(&x)[0];
+        assert!((v - expected).abs() < 1e-5, "got {v}, expected {expected}");
+        assert!((w.dot_row(0, &x) - v).abs() < 1e-5);
     }
 }

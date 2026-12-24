@@ -246,13 +246,13 @@ fn tiny_tensors() -> RawTensors {
         &mut raw,
         "model.layers.0.self_attn.q_norm.weight",
         vec![4],
-        &vec![1.0; 4],
+        &[1.0; 4],
     );
     insert_tensor(
         &mut raw,
         "model.layers.0.self_attn.k_norm.weight",
         vec![4],
-        &vec![1.0; 4],
+        &[1.0; 4],
     );
     for (name, rows, cols, mul) in [
         ("self_attn.q_proj", d, d, 3usize),

@@ -6,6 +6,7 @@
 
 use chime_compute::ComputeError;
 use chime_tensor::{ModelConfig, QuantConfig, load_tensor_f32};
+use rayon::prelude::*;
 use safetensors::SafeTensors;
 use serde::Deserialize;
 
@@ -160,18 +161,21 @@ impl LinearLayer {
         Ok(Self { weights, bias })
     }
 
-    fn apply(&self, x: &[f32]) -> Vec<f32> {
-        let mut y = self.weights.matvec(x);
+    fn apply_batch(&self, x: &[f32], batch: usize) -> Vec<f32> {
+        let rows = self.weights.rows();
+        let mut y = self.weights.matmul_batched(x, batch);
         if let Some(bias) = &self.bias {
-            for (slot, &b) in y.iter_mut().zip(bias) {
-                *slot += b;
+            for row in y.chunks_mut(rows) {
+                for (slot, &b) in row.iter_mut().zip(bias) {
+                    *slot += b;
+                }
             }
         }
         y
     }
 
-    fn apply_gelu(&self, x: &[f32]) -> Vec<f32> {
-        let mut y = self.apply(x);
+    fn apply_gelu_batch(&self, x: &[f32], batch: usize) -> Vec<f32> {
+        let mut y = self.apply_batch(x, batch);
         for value in &mut y {
             *value = gelu_exact(*value);
         }
@@ -222,38 +226,49 @@ impl Conv2d {
         let w_out = (w_in - 1) / 2 + 1;
         let mut out = vec![0.0f32; h_out * w_out * self.out_ch];
         let col_len = 9 * self.in_ch;
-        let mut col = vec![0.0f32; col_len];
-        for ho in 0..h_out {
-            for wo in 0..w_out {
-                col.fill(0.0);
-                for kh in 0..3usize {
-                    let Some(hi) = window_index(ho * 2 + kh) else {
+        let parallel = h_out * w_out >= 4 && self.out_ch * col_len >= (1 << 15);
+
+        let compute_pixel = |pixel: usize, out_pixel: &mut [f32], col: &mut [f32]| {
+            let ho = pixel / w_out;
+            let wo = pixel % w_out;
+            col.fill(0.0);
+            for kh in 0..3usize {
+                let Some(hi) = window_index(ho * 2 + kh) else {
+                    continue;
+                };
+                if hi >= h_in {
+                    continue;
+                }
+                for kw in 0..3usize {
+                    let Some(wi) = window_index(wo * 2 + kw) else {
                         continue;
                     };
-                    if hi >= h_in {
+                    if wi >= w_in {
                         continue;
                     }
-                    for kw in 0..3usize {
-                        let Some(wi) = window_index(wo * 2 + kw) else {
-                            continue;
-                        };
-                        if wi >= w_in {
-                            continue;
-                        }
-                        let src = &input[(hi * w_in + wi) * self.in_ch..][..self.in_ch];
-                        let dst = &mut col[(kh * 3 + kw) * self.in_ch..][..self.in_ch];
-                        dst.copy_from_slice(src);
-                    }
+                    let src = &input[(hi * w_in + wi) * self.in_ch..][..self.in_ch];
+                    let dst = &mut col[(kh * 3 + kw) * self.in_ch..][..self.in_ch];
+                    dst.copy_from_slice(src);
                 }
-                let out_pixel = &mut out[(ho * w_out + wo) * self.out_ch..][..self.out_ch];
-                for o in 0..self.out_ch {
-                    let row = &self.weights[o * col_len..][..col_len];
-                    let mut sum = self.bias[o];
-                    for (&w, &x) in row.iter().zip(&col) {
-                        sum += w * x;
-                    }
-                    out_pixel[o] = gelu_exact(sum);
-                }
+            }
+            for (o, slot) in out_pixel.iter_mut().enumerate() {
+                let row = &self.weights[o * col_len..][..col_len];
+                let sum = self.bias[o] + crate::simd::dot_dense(row, col);
+                *slot = gelu_exact(sum);
+            }
+        };
+
+        if parallel {
+            out.par_chunks_mut(self.out_ch).enumerate().for_each_init(
+                || vec![0.0f32; col_len],
+                |col, (pixel, out_pixel)| {
+                    compute_pixel(pixel, out_pixel, col);
+                },
+            );
+        } else {
+            let mut col = vec![0.0f32; col_len];
+            for (pixel, out_pixel) in out.chunks_mut(self.out_ch).enumerate() {
+                compute_pixel(pixel, out_pixel, &mut col);
             }
         }
         (out, h_out, w_out)
@@ -585,22 +600,27 @@ impl CpuQwen3Asr {
             ));
         }
         self.decoder.reset_cache();
-        let mut last_logits: Option<Vec<f32>> = None;
-        for &token in prefix_ids {
-            last_logits = Some(self.decoder.forward_token(token)?);
+        let mut last_hidden: Option<Vec<f32>> = None;
+        if !prefix_ids.is_empty() {
+            last_hidden = Some(self.decoder.forward_tokens_hidden(prefix_ids)?);
         }
-        for frame in 0..audio_len {
-            let vector = audio_feats[frame * hidden..(frame + 1) * hidden].to_vec();
-            last_logits = Some(self.decoder.forward_hidden(vector)?);
+        if audio_len > 0 {
+            const AUDIO_CHUNK_FRAMES: usize = 16;
+            let audio = &audio_feats[..audio_len * hidden];
+            for chunk in audio.chunks(AUDIO_CHUNK_FRAMES * hidden) {
+                let batch = chunk.len() / hidden;
+                last_hidden = Some(self.decoder.forward_hidden_batch(chunk, batch)?);
+            }
         }
-        for &token in suffix_ids {
-            last_logits = Some(self.decoder.forward_token(token)?);
+        if !suffix_ids.is_empty() {
+            last_hidden = Some(self.decoder.forward_tokens_hidden(suffix_ids)?);
         }
-        let Some(mut logits) = last_logits else {
+        let Some(last_hidden) = last_hidden else {
             return Err(ComputeError::InvalidInput(
                 "ASR prompt produced no positions".to_owned(),
             ));
         };
+        let mut logits = self.decoder.logits_from_hidden(&last_hidden);
         let mut out = Vec::new();
         for _ in 0..max_tokens {
             if let Some(cb) = bias.as_deref_mut() {
@@ -672,16 +692,14 @@ impl CpuQwen3Asr {
                 }
             }
         }
+        let projected = self.audio.conv_out.apply_batch(&reordered, w3);
         let mut out = vec![0.0f32; w3 * d_model];
         for t in 0..w3 {
-            let projected = self
-                .audio
-                .conv_out
-                .apply(&reordered[t * c_total..(t + 1) * c_total]);
             let pos = &self.audio.pos_emb[t * d_model..(t + 1) * d_model];
             let dst = &mut out[t * d_model..(t + 1) * d_model];
+            let proj = &projected[t * d_model..(t + 1) * d_model];
             for i in 0..d_model {
-                dst[i] = projected[i] + pos[i];
+                dst[i] = proj[i] + pos[i];
             }
         }
         out
@@ -715,24 +733,21 @@ impl CpuQwen3Asr {
                     );
                     normed[m * d_model..(m + 1) * d_model].copy_from_slice(&norm);
                 }
+                let q = layer.q_proj.apply_batch(&normed, s);
+                let k = layer.k_proj.apply_batch(&normed, s);
+                let v = layer.v_proj.apply_batch(&normed, s);
                 let mut qkv = vec![0.0f32; s * d_model * 3];
                 for m in 0..s {
-                    let x = &normed[m * d_model..(m + 1) * d_model];
-                    let q = layer.q_proj.apply(x);
-                    let k = layer.k_proj.apply(x);
-                    let v = layer.v_proj.apply(x);
                     let row = &mut qkv[m * 3 * d_model..(m + 1) * 3 * d_model];
-                    row[..d_model].copy_from_slice(&q);
-                    row[d_model..2 * d_model].copy_from_slice(&k);
-                    row[2 * d_model..].copy_from_slice(&v);
+                    let base = m * d_model;
+                    row[..d_model].copy_from_slice(&q[base..base + d_model]);
+                    row[d_model..2 * d_model].copy_from_slice(&k[base..base + d_model]);
+                    row[2 * d_model..].copy_from_slice(&v[base..base + d_model]);
                 }
                 let attn = windowed_attention(&qkv, s, n_heads, head_dim, win_size);
-                for m in 0..s {
-                    let mut delta = layer.out_proj.apply(&attn[m * d_model..(m + 1) * d_model]);
-                    let y = &mut h[m * d_model..(m + 1) * d_model];
-                    for (slot, d) in y.iter_mut().zip(&mut delta) {
-                        *slot += *d;
-                    }
+                let mut delta = layer.out_proj.apply_batch(&attn, s);
+                for (slot, d) in h.iter_mut().zip(&mut delta) {
+                    *slot += *d;
                 }
                 let mut normed = vec![0.0f32; s * d_model];
                 for m in 0..s {
@@ -744,17 +759,13 @@ impl CpuQwen3Asr {
                     );
                     normed[m * d_model..(m + 1) * d_model].copy_from_slice(&norm);
                 }
-                for m in 0..s {
-                    let ff = layer
-                        .fc1
-                        .apply_gelu(&normed[m * d_model..(m + 1) * d_model]);
-                    let delta = layer.fc2.apply(&ff);
-                    let y = &mut h[m * d_model..(m + 1) * d_model];
-                    for (slot, d) in y.iter_mut().zip(&delta) {
-                        *slot += d;
-                    }
+                let ff = layer.fc1.apply_gelu_batch(&normed, s);
+                let mut delta = layer.fc2.apply_batch(&ff, s);
+                for (slot, d) in h.iter_mut().zip(&mut delta) {
+                    *slot += *d;
                 }
             }
+            let mut normed = vec![0.0f32; s * d_model];
             for m in 0..s {
                 let norm = layer_norm(
                     &h[m * d_model..(m + 1) * d_model],
@@ -762,9 +773,12 @@ impl CpuQwen3Asr {
                     &self.audio.ln_post_b,
                     1e-5,
                 );
-                let p1 = self.audio.proj1.apply_gelu(&norm);
-                let p2 = self.audio.proj2.apply(&p1);
-                all_out.extend_from_slice(&p2[..out_dim]);
+                normed[m * d_model..(m + 1) * d_model].copy_from_slice(&norm);
+            }
+            let p1 = self.audio.proj1.apply_gelu_batch(&normed, s);
+            let p2 = self.audio.proj2.apply_batch(&p1, s);
+            for m in 0..s {
+                all_out.extend_from_slice(&p2[m * out_dim..(m + 1) * out_dim]);
             }
             frame_off += s;
         }

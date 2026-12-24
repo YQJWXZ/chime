@@ -5,7 +5,7 @@
 //! and runs the full Qwen3/Qwen2.5 forward pass (`RMSNorm`, `RoPE`, `GQA`, `SwiGLU`) on CPU for
 //! reranking, causal generation, and `Qwen3-ASR` audio encoding/transcription.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 mod asr;
 #[cfg(test)]
@@ -14,6 +14,7 @@ mod generator;
 #[cfg(test)]
 mod generator_tests;
 mod model;
+mod simd;
 #[cfg(test)]
 mod tests;
 mod weights;

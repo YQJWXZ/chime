@@ -241,9 +241,10 @@ CPU latency and the real-model acceptance report.
   `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit biasing and
   deterministic final polish are supported). Selected-text rewrite relies on the primary selection;
   apps that do not expose one require `CHIME_PRIMARY_SELECTION_CMD`.
-- **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H, a 2 s utterance takes
-  ~12–13 s to transcribe and selected-text rewrite takes ~65–71 s end to end on IBus. This is a
-  known performance blocker of the single-threaded CPU backend; see
+- **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H release build, a ~2 s
+  utterance transcribes in ~1.5 s and selected-text rewrite takes ~11–13 s end to end with the
+  optimized portable CPU backend (AVX2/FMA runtime dispatch with scalar fallback, rayon row
+  parallelism, batched prefill/audio/decoder); see
   [`docs/linux-acceptance.md`](linux-acceptance.md). Real-model headless acceptance passes 14 IBus
   checks (voice, rerank, rewrite, cancellation).
 - **Linux host coverage**: the IBus frontend is tested headlessly against IBus D-Bus; real
