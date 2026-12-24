@@ -532,15 +532,26 @@ public:
             return true;
         }
         stop(true);
-        if (!std::filesystem::is_regular_file(std::filesystem::path(modelDir) / "config.json")) {
+        const std::filesystem::path rewriteDir(modelDir);
+        const bool hasRewriteConfig = std::filesystem::is_regular_file(rewriteDir / "config.json");
+        const bool hasRewriteModel =
+            std::filesystem::is_regular_file(rewriteDir / "model.safetensors");
+        if (!hasRewriteConfig || !hasRewriteModel) {
             if (error != nullptr) {
-                *error = "改写模型未安装: " + modelDir;
+                const std::string missing =
+                    !hasRewriteConfig
+                        ? (!hasRewriteModel ? "config.json, model.safetensors" : "config.json")
+                        : "model.safetensors";
+                *error = "改写模型未安装或不完整: " + modelDir + "（缺少 " + missing +
+                         "）；请运行 packaging/linux/install-models.sh --set rewrite 或设置 "
+                         "CHIME_REWRITE_MODEL_DIR";
             }
             return false;
         }
         if (executable.empty()) {
             if (error != nullptr) {
-                *error = "找不到 rewrite worker 可执行文件 (chime-rewrite-worker)";
+                *error = "找不到 rewrite worker 可执行文件 chime-rewrite-worker；请重新安装 Chime "
+                         "或设置 CHIME_REWRITE_WORKER";
             }
             return false;
         }
@@ -617,7 +628,8 @@ public:
         if (!waitForLine(true, cancelFlag, 600000, &line) || line.empty()) {
             stop(true);
             if (error != nullptr) {
-                *error = "rewrite worker 加载超时或已退出";
+                *error = "rewrite worker 加载超时或已退出；请检查改写模型是否完整 "
+                         "(CHIME_REWRITE_MODEL_DIR)";
             }
             return false;
         }
@@ -961,18 +973,25 @@ struct ChimeVoiceHost::Impl {
 
         CaptureSpec captureSpec;
         if (!resolveCaptureSpec(&captureSpec)) {
-            fail("未找到音频录制工具 (parec/arecord/pw-record)；可设置 CHIME_AUDIO_CAPTURE_CMD");
+            fail("未找到音频录制工具 (parec/arecord/pw-record)；请安装 PipeWire/PulseAudio/ALSA "
+                 "录音工具，或设置 CHIME_AUDIO_CAPTURE_CMD");
             return;
         }
         const std::string primarySelection = readPrimarySelection();
         const bool rewriteMode = !primarySelection.empty();
 
         const std::string voiceModelDir = ChimeVoiceHost::resolveVoiceModelDir();
-        if (!std::filesystem::is_regular_file(std::filesystem::path(voiceModelDir) /
-                                              "voice_config.json") ||
-            !std::filesystem::is_regular_file(std::filesystem::path(voiceModelDir) /
-                                              "model.safetensors")) {
-            fail("语音模型未安装: " + voiceModelDir);
+        const std::filesystem::path voiceDir(voiceModelDir);
+        const bool hasVoiceConfig = std::filesystem::is_regular_file(voiceDir / "voice_config.json");
+        const bool hasVoiceModel = std::filesystem::is_regular_file(voiceDir / "model.safetensors");
+        if (!hasVoiceConfig || !hasVoiceModel) {
+            const std::string missing =
+                !hasVoiceConfig
+                    ? (!hasVoiceModel ? "voice_config.json, model.safetensors" : "voice_config.json")
+                    : "model.safetensors";
+            fail("语音模型未安装或不完整: " + voiceModelDir + "（缺少 " + missing +
+                 "）；请运行 packaging/linux/install-models.sh --set voice 或设置 "
+                 "CHIME_VOICE_MODEL_DIR");
             return;
         }
         const std::string voiceWorker = resolveVoiceWorker();
@@ -1085,7 +1104,7 @@ struct ChimeVoiceHost::Impl {
                 finishSession(true);
                 return;
             }
-            fail("未采集到麦克风音频，请检查录音工具或麦克风权限");
+            fail("未采集到麦克风音频，请检查录音工具、输入设备或麦克风权限");
             return;
         }
         pushStatus("语音识别中…");

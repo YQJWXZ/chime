@@ -310,6 +310,10 @@ After installing on a real desktop, verify:
   `sudo make ibus-install`; ensure `cargo` matches `rust-toolchain.toml`.
 - **Status toast never disappears**: it auto-hides after 1.6 s; any new engine response also
   replaces/hides it.
+- **Voice/rewrite says the model is missing or incomplete**: install the packs with
+  `packaging/linux/install-models.sh --set voice` or `--set rewrite`, or set
+  `CHIME_VOICE_MODEL_DIR` / `CHIME_REWRITE_MODEL_DIR`; missing `parec`/`arecord`/`pw-record` can be
+  replaced with `CHIME_AUDIO_CAPTURE_CMD`.
 - **No result from `ibus engine chime`**: start `ibus-daemon` for the session and ensure only one
   input framework (IBus or Fcitx5) owns the session's input method.
 

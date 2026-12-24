@@ -413,6 +413,11 @@ rewrite model packs) manually:
 - **Expanded grid shows only five candidates per page**: expected; Fcitx5's classic candidate UI
   cannot draw a simultaneous 5×5 grid, so Chime pages one 5-candidate row at a time with labels
   `1`–`5`.
+- **Voice/rewrite says the model is missing or incomplete**: install the packs with
+  `packaging/linux/install-models.sh --set voice` or `--set rewrite`, or point
+  `CHIME_VOICE_MODEL_DIR` / `CHIME_REWRITE_MODEL_DIR` at a complete pack (`voice_config.json` +
+  `model.safetensors` for voice; `config.json` + `model.safetensors` + optional LoRA for rewrite).
+  Missing `parec`/`arecord`/`pw-record` can be replaced with `CHIME_AUDIO_CAPTURE_CMD`.
 
 ## Troubleshooting builds
 

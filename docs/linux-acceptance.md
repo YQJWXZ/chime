@@ -186,6 +186,16 @@ instead of showing only generic input-method info or occupying the client preedi
 `>= 5.1.11` keeps the native `showCustomInputMethodInformation` toast. Both the Fcitx5 5.1.7
 (Ubuntu 24.04 container) and 5.1.25 (host) addon builds compile successfully.
 
+### Actionable first-run failure messages (2026-12-24)
+
+Voice/rewrite preflight errors now name the missing file(s) and the exact remedy instead of only
+printing a directory path: missing or incomplete voice packs point to
+`packaging/linux/install-models.sh --set voice` / `CHIME_VOICE_MODEL_DIR`; missing or incomplete
+rewrite packs point to `--set rewrite` / `CHIME_REWRITE_MODEL_DIR`; missing rewrite worker,
+capture tool, and empty-microphone errors now include reinstall/environment/input-device hints.
+`docs/linux-fcitx5.md` and `docs/linux-ibus.md` troubleshooting sections document the same
+checks.
+
 ## Packaging and installed-package validation (2026-12-24)
 
 The `.deb` packages were built and tested in a clean `ubuntu:24.04` container (the package
