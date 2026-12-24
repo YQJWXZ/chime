@@ -21,7 +21,9 @@ mod weights;
 pub use chime_compute::ComputeError;
 
 pub use crate::{
-    asr::{AsrAudioConfig, AsrConfig, AsrQuantConfig, AsrTextConfig, CpuQwen3Asr},
+    asr::{
+        AsrAudioConfig, AsrConfig, AsrQuantConfig, AsrTextConfig, CpuQwen3Asr, GreedyDecodeBias,
+    },
     generator::CpuQwen3Generator,
     model::CpuRerankModel,
 };

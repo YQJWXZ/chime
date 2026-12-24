@@ -4,7 +4,9 @@
 //! ([`crate::protocol`]) but drives [`Qwen3AsrEngine`] on the portable CPU backend. Previews are
 //! intentionally final-only: CPU greedy decoding cannot be pre-empted mid-frame by `Flush`, so
 //! emitting synchronous `Partial` previews would delay key-up finalization instead of helping.
-//! `HostMsg::Init.live_preview` is therefore accepted and ignored on this backend.
+//! `HostMsg::Init.live_preview` is therefore accepted and ignored on this backend. Hotword trie
+//! logit biasing and deterministic delivery polish are supported; neural Pass-2 and LM rescue are
+//! not wired into the portable worker yet.
 
 use std::{
     io::{self, Read, Write},
@@ -16,6 +18,7 @@ use std::{
 
 use crate::{
     SAMPLE_RATE, VoiceError, VoiceOutputStyle,
+    hotword_trie::HotwordTrieConfig,
     mel::has_speech_energy,
     model::Qwen3AsrEngine,
     protocol::{
@@ -33,10 +36,63 @@ const ACTIVE_RECV_POLL: Duration = Duration::from_secs(30);
 struct ActiveUtterance {
     session_id: u64,
     system_prompt: String,
+    hotword_terms: Vec<String>,
     output_style: VoiceOutputStyle,
     max_samples: usize,
     pcm: Vec<f32>,
     total_samples: usize,
+}
+
+fn split_hotword_terms(text: &str, terms: &mut Vec<String>) {
+    for part in text.split([',', '，', ';', '；']) {
+        let clean = part.trim();
+        if !clean.is_empty() && !terms.iter().any(|e| e.eq_ignore_ascii_case(clean)) {
+            terms.push(clean.to_owned());
+        }
+    }
+}
+
+/// Mirrors the Apple worker's `parse_prompt_payload` term extraction: `memory:` entries plus the
+/// first normal prompt line (the host's screen/context terms), skipping control metadata lines.
+fn extract_hotword_terms(system_prompt: &str) -> Vec<String> {
+    if !HotwordTrieConfig::default().enabled {
+        return Vec::new();
+    }
+    let mut terms = Vec::new();
+    let mut saw_primary_line = false;
+    for line in system_prompt.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("memory:") {
+            split_hotword_terms(rest, &mut terms);
+            continue;
+        }
+        if [
+            "debug_dir:",
+            "pack_dicts:",
+            "en_dict:",
+            "history:",
+            "confusions:",
+            "mode:",
+            "prev:",
+        ]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+        {
+            continue;
+        }
+        if !saw_primary_line {
+            saw_primary_line = true;
+            let body = trimmed
+                .strip_prefix("terms:")
+                .or_else(|| trimmed.strip_prefix("bias:"))
+                .unwrap_or(trimmed);
+            split_hotword_terms(body, &mut terms);
+        }
+    }
+    terms
 }
 
 impl ActiveUtterance {
@@ -50,6 +106,7 @@ impl ActiveUtterance {
         Self {
             session_id,
             system_prompt: system_prompt.to_owned(),
+            hotword_terms: extract_hotword_terms(system_prompt),
             output_style,
             max_samples: max_secs.saturating_mul(SAMPLE_RATE),
             pcm: Vec::new(),
@@ -272,7 +329,12 @@ fn finish_utterance<W: Write>(
     let mut pcm = std::mem::take(&mut utt.pcm);
     pcm.resize(pcm.len() + FINAL_TAIL_PAD_SAMPLES, 0.0);
     let started = Instant::now();
-    match eng.transcribe(&pcm, &utt.system_prompt, MAX_FINAL_TOKENS) {
+    match eng.transcribe_with_hotwords(
+        &pcm,
+        &utt.system_prompt,
+        &utt.hotword_terms,
+        MAX_FINAL_TOKENS,
+    ) {
         Ok(raw) => {
             let pass1_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let text = deliver_single_utterance(eng, &raw, &utt.system_prompt, utt.output_style);
@@ -351,6 +413,21 @@ mod tests {
             msgs.push(msg);
         }
         msgs
+    }
+
+    #[test]
+    fn extracts_hotword_terms_from_prompt_payload() {
+        let prompt = "Qwen3-ASR, 小明, Qwen3-ASR\nmode: deliver\nmemory: 瘦金体, Chime\n\
+                      debug_dir: /tmp/chime\nhistory: ignored, terms\nconfusions: 甲->乙";
+        assert_eq!(
+            extract_hotword_terms(prompt),
+            vec!["Qwen3-ASR", "小明", "瘦金体", "Chime"]
+        );
+        assert!(extract_hotword_terms("").is_empty());
+        assert_eq!(
+            extract_hotword_terms("terms: Rust；Clippy"),
+            vec!["Rust", "Clippy"]
+        );
     }
 
     #[test]

@@ -176,9 +176,10 @@ extra hotkey changes.
   `~/.local/share/chime/neural/` (background async worker with wake/poll delivery; Stage-1
   fallback otherwise), plus the portable CPU rewrite model/worker (`chime-rewrite`), portable CPU
   voice worker + `chime_voice_*` protocol/FFI (`chime-voice-worker` / `chime_voice_worker_main`),
-  and shared voice transcript-polish pipeline. CPU voice worker output is final-only (no streaming
-  preview cache, hotword trie, or neural Pass-2 delivery). Desktop voice/rewrite UI integration is
-  not available yet; the input-method frontends still expose keyboard Pinyin only.
+  and shared voice transcript-polish pipeline. CPU voice worker output is final-only with
+  decoding-time hotword trie logit biasing (no streaming preview cache or neural Pass-2 delivery).
+  Desktop voice/rewrite UI integration is not available yet; the input-method frontends still
+  expose keyboard Pinyin only.
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per
   session. Real desktop verification on GNOME/Wayland/X11 and GTK/Qt apps is still recommended.
 - No custom Chime candidate window on Linux: the host panel renders preedit/candidates; the 5×5

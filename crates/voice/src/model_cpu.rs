@@ -9,15 +9,48 @@ use std::{fs, path::Path, sync::Mutex};
 
 use chime_compute_cpu::{
     AsrAudioConfig, AsrConfig, AsrQuantConfig, AsrTextConfig, ComputeError, CpuQwen3Asr,
+    GreedyDecodeBias,
 };
 use safetensors::SafeTensors;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     VoiceError,
+    hotword_trie::{HotwordBiasTrie, HotwordTrieConfig, HotwordTrieState},
     mel::{WhisperMelExtractor, has_speech_energy, normalize_low_gain_speech_pcm},
     tokenizer::{ASR_TEXT_TAG, Qwen3Tokenizer, parse_asr_output},
 };
+
+struct HotwordTrieBias<'a> {
+    trie: &'a HotwordBiasTrie,
+    state: HotwordTrieState,
+}
+
+impl<'a> HotwordTrieBias<'a> {
+    fn new(trie: &'a HotwordBiasTrie) -> Self {
+        Self {
+            trie,
+            state: trie.new_state(),
+        }
+    }
+}
+
+impl GreedyDecodeBias for HotwordTrieBias<'_> {
+    fn apply(&mut self, logits: &mut [f32]) {
+        for (token, bonus) in self.trie.next_biases(&self.state) {
+            if let Ok(idx) = usize::try_from(token)
+                && let Some(slot) = logits.get_mut(idx)
+            {
+                *slot += bonus;
+            }
+        }
+    }
+
+    fn advance(&mut self, token: u32) {
+        self.trie
+            .advance(&mut self.state, i32::try_from(token).unwrap_or(i32::MAX));
+    }
+}
 
 /// Per-utterance Pass-1 acoustic decoding confidence summary.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -357,6 +390,21 @@ impl Qwen3AsrEngine {
         system_prompt: &str,
         max_tokens: usize,
     ) -> Result<String, VoiceError> {
+        self.transcribe_with_hotwords(pcm_16k, system_prompt, &[], max_tokens)
+    }
+
+    /// Transcribes `16 kHz` mono `f32` PCM with optional decoding-time hotword trie logit biasing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VoiceError::Compute`] if inference fails.
+    pub fn transcribe_with_hotwords(
+        &self,
+        pcm_16k: &[f32],
+        system_prompt: &str,
+        hotword_terms: &[String],
+        max_tokens: usize,
+    ) -> Result<String, VoiceError> {
         if !has_speech_energy(pcm_16k) {
             return Ok(String::new());
         }
@@ -364,6 +412,16 @@ impl Qwen3AsrEngine {
         let asr_tag_id = self.tokenizer.special_id(ASR_TEXT_TAG).unwrap_or(151_704);
         let (prefix_ids, suffix_ids) = self.tokenizer.build_asr_prompt_parts(system_prompt);
         let (mel_f32, feat_len, _mel_max) = self.mel.extract_f32_with_max(&normalized_pcm);
+        let hotword_trie = if hotword_terms.is_empty() {
+            None
+        } else {
+            let trie = HotwordBiasTrie::build(
+                hotword_terms,
+                &self.tokenizer,
+                HotwordTrieConfig::default(),
+            );
+            (!trie.is_empty()).then_some(trie)
+        };
         let mut guard = self
             .asr
             .lock()
@@ -378,6 +436,7 @@ impl Qwen3AsrEngine {
             audio_len,
             &suffix_ids,
             max_tokens,
+            hotword_trie.as_ref(),
         )?;
         let raw_check = self.tokenizer.decode_raw(&out_ids);
         let (_, text_check) = parse_asr_output(&raw_check);
@@ -393,6 +452,7 @@ impl Qwen3AsrEngine {
                 audio_len,
                 &empty_suffix,
                 max_tokens,
+                None,
             )?;
         }
         let raw = self.tokenizer.decode_raw(&out_ids);
@@ -409,6 +469,7 @@ impl Qwen3AsrEngine {
         audio_len: usize,
         suffix_ids: &[i32],
         max_tokens: usize,
+        hotword_trie: Option<&HotwordBiasTrie>,
     ) -> Result<Vec<i32>, VoiceError> {
         let p_u32: Vec<u32> = prefix_ids
             .iter()
@@ -419,8 +480,17 @@ impl Qwen3AsrEngine {
             .map(|&id| u32::try_from(id).unwrap_or(0))
             .collect();
         let eos = self.eos_ids();
+        let mut bias = hotword_trie.map(HotwordTrieBias::new);
         let out = asr
-            .transcribe_greedy(&p_u32, audio_feats, audio_len, &s_u32, max_tokens, &eos)
+            .transcribe_greedy_with_bias(
+                &p_u32,
+                audio_feats,
+                audio_len,
+                &s_u32,
+                max_tokens,
+                &eos,
+                bias.as_mut().map(|b| b as &mut dyn GreedyDecodeBias),
+            )
             .map_err(map_compute)?;
         let mut i32_ids: Vec<i32> = out
             .into_iter()
@@ -557,20 +627,25 @@ impl Qwen3AsrEngine {
         &self,
         pcm_16k: &[f32],
         system_prompt: &str,
-        _hotword_terms: &[String],
+        hotword_terms: &[String],
         max_tokens: usize,
         cache: &mut StreamCache,
         is_final: bool,
         cancel: Option<PreviewCancel<'_>>,
     ) -> Result<Option<String>, VoiceError> {
-        self.transcribe_streaming_cancellable(
+        if cancel.is_some_and(PreviewCancel::is_cancelled) {
+            return Ok(None);
+        }
+        system_prompt.clone_into(&mut cache.last_system_prompt);
+        if is_final {
+            cache.last_confidence = Some(TranscriptConfidence::default());
+        }
+        Ok(Some(self.transcribe_with_hotwords(
             pcm_16k,
             system_prompt,
+            hotword_terms,
             max_tokens,
-            cache,
-            is_final,
-            cancel,
-        )
+        )?))
     }
 }
 
@@ -1084,6 +1159,16 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(streamed, engine.transcribe(&pcm, "", 8).unwrap());
         assert!(cache.last_confidence().is_some());
+        let hotword_terms = vec!["Qwen3-ASR".to_owned(), "张三".to_owned()];
+        let hotw = engine
+            .transcribe_with_hotwords(&pcm, "terms: 张三\nmemory: Qwen3-ASR", &hotword_terms, 8)
+            .unwrap();
+        assert_eq!(
+            hotw,
+            engine
+                .transcribe_with_hotwords(&pcm, "terms: 张三\nmemory: Qwen3-ASR", &hotword_terms, 8)
+                .unwrap()
+        );
         engine.trim_memory();
     }
 }

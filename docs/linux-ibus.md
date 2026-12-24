@@ -197,9 +197,9 @@ IBus UI notes:
   The portable CPU Qwen3-ASR engine now includes a framed `--voice-worker` loop (`worker_cpu.rs`),
   the `chime-voice-worker` helper binary, and the `chime_voice_worker_main` / `chime_voice_*`
   coordinator / `chime_voice_inprocess_*` FFI symbols. CPU worker output is **final-only** (no
-  streaming preview cache, hotword trie, `BI-12L` rescuer, or neural Pass-2 delivery; final text
-  uses deterministic polish), and frontend voice/rewrite UI integration remains pending. There is
-  no model bundle downloader in the engine.
+  streaming preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie
+  logit biasing and deterministic final polish are supported), and frontend voice/rewrite UI
+  integration remains pending. There is no model bundle downloader in the engine.
 - **Linux host coverage**: the IBus frontend is tested headlessly against IBus D-Bus; real
   desktop re-testing across GNOME/Wayland/X11 and GTK/Qt apps is still recommended (see checklist).
 

@@ -265,9 +265,10 @@ file, and `packaging/linux/README.md` documents the same setup.
   The portable CPU voice path now includes `chime-voice`'s framed `--voice-worker` loop
   (`worker_cpu.rs`), the `chime-voice-worker` helper binary, and the `chime_voice_worker_main` /
   `chime_voice_*` coordinator / `chime_voice_inprocess_*` FFI symbols. CPU worker output is
-  **final-only** (no streaming `Partial` preview cache, hotword trie, `BI-12L` rescuer, or neural
-  Pass-2 delivery; final text uses the shared deterministic polish pipeline), and desktop voice /
-  rewrite UI integration remains pending. There is no model bundle downloader in the engine.
+  **final-only** (no streaming `Partial` preview cache, `BI-12L` rescuer, or neural Pass-2
+  delivery; decoding-time hotword trie logit biasing and the shared deterministic final polish
+  pipeline are supported), and desktop voice / rewrite UI integration remains pending. There is no
+  model bundle downloader in the engine.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact

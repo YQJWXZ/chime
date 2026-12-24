@@ -345,9 +345,10 @@ refactor(compute): introduce model-level compute backend trait and CPU reference
 - [x] Linux portable voice worker + FFI protocol path: `worker_cpu.rs` framed `--voice-worker`
   loop, portable `VoiceCoordinator`, `chime_voice_worker_main` / `chime_voice_*` /
   `chime_voice_inprocess_*` under `voice-cpu`, and the `chime-voice-worker` binary. Final-only
-  output (no streaming preview cache, hotword trie, `BI-12L` rescuer, or neural Pass-2 delivery).
+  output with decoding-time hotword trie logit biasing (no streaming preview cache, `BI-12L`
+  rescuer, or neural Pass-2 delivery).
 - [ ] Frontend UI integration for voice dictation and selected-text rewrite, plus CPU/streaming
-  voice parity follow-ups (preview cache, hotwords, rescuer).
+  voice parity follow-ups (preview cache, `BI-12L` rescuer).
 - Gate behind feature flags; disable cleanly on unsupported platforms.
 - Evaluate using existing `benchmarks/` and `chime replay-gate` where portable.
 

@@ -11,7 +11,9 @@ use std::collections::HashMap;
 
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 
-use crate::{AsrAudioConfig, AsrConfig, AsrQuantConfig, AsrTextConfig, CpuQwen3Asr};
+use crate::{
+    AsrAudioConfig, AsrConfig, AsrQuantConfig, AsrTextConfig, CpuQwen3Asr, GreedyDecodeBias,
+};
 
 type RawTensors = HashMap<String, (Dtype, Vec<usize>, Vec<u8>)>;
 
@@ -346,4 +348,42 @@ fn greedy_decode_mixes_prefix_audio_and_suffix() {
             .transcribe_greedy(&[1], &[0.0; 3], 1, &[], 2, &[7])
             .is_err()
     );
+}
+
+#[test]
+fn greedy_bias_applies_before_argmax_and_advances_per_emitted_token() {
+    struct ForceToken {
+        target: u32,
+        advanced: Vec<u32>,
+    }
+    impl GreedyDecodeBias for ForceToken {
+        fn apply(&mut self, logits: &mut [f32]) {
+            logits[self.target as usize] += 100.0;
+        }
+        fn advance(&mut self, token: u32) {
+            self.advanced.push(token);
+        }
+    }
+
+    let mut model = load_tiny();
+    let (feats, audio_len) = model
+        .encode_audio(&vec![0.02f32; 8 * 8], 8)
+        .expect("encode");
+    let mut bias = ForceToken {
+        target: 5,
+        advanced: Vec::new(),
+    };
+    let out = model
+        .transcribe_greedy_with_bias(
+            &[1, 2],
+            &feats,
+            audio_len,
+            &[3, 4],
+            3,
+            &[7],
+            Some(&mut bias),
+        )
+        .expect("biased decode");
+    assert_eq!(out, vec![5, 5, 5]);
+    assert_eq!(bias.advanced, vec![5, 5, 5]);
 }

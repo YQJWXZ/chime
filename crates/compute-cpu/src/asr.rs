@@ -11,6 +11,17 @@ use serde::Deserialize;
 
 use crate::{CpuQwen3Generator, weights::LinearWeights};
 
+/// Per-step logit bias hook for [`CpuQwen3Asr::transcribe_greedy_with_bias`].
+///
+/// `apply` mutates the decoder logits before greedy argmax; `advance` receives every emitted token
+/// (excluding EOS) so stateful biases such as prefix tries can advance cleanly.
+pub trait GreedyDecodeBias {
+    /// Adds bounded biases to `logits` before the next greedy token selection.
+    fn apply(&mut self, logits: &mut [f32]);
+    /// Advances the bias state after `token` was emitted.
+    fn advance(&mut self, token: u32);
+}
+
 /// Per-component quantization specification from `voice_config.json`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AsrQuantConfig {
@@ -527,6 +538,37 @@ impl CpuQwen3Asr {
         max_tokens: usize,
         eos_ids: &[i32],
     ) -> Result<Vec<u32>, ComputeError> {
+        self.transcribe_greedy_with_bias(
+            prefix_ids,
+            audio_feats,
+            audio_len,
+            suffix_ids,
+            max_tokens,
+            eos_ids,
+            None,
+        )
+    }
+
+    /// Greedy decoding with an optional per-token logit bias callback (for example a
+    /// `HotwordBiasTrie` adapter supplied by callers).
+    ///
+    /// The callback's [`GreedyDecodeBias::apply`] runs on the full logit vector before `argmax`;
+    /// [`GreedyDecodeBias::advance`] runs with every emitted token except EOS.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError::InvalidInput`] if the prompt is empty or dimensions mismatch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transcribe_greedy_with_bias(
+        &mut self,
+        prefix_ids: &[u32],
+        audio_feats: &[f32],
+        audio_len: usize,
+        suffix_ids: &[u32],
+        max_tokens: usize,
+        eos_ids: &[i32],
+        mut bias: Option<&mut dyn GreedyDecodeBias>,
+    ) -> Result<Vec<u32>, ComputeError> {
         let hidden = self.cfg.text.hidden_size;
         let expected = audio_len
             .checked_mul(hidden)
@@ -561,6 +603,9 @@ impl CpuQwen3Asr {
         };
         let mut out = Vec::new();
         for _ in 0..max_tokens {
+            if let Some(cb) = bias.as_deref_mut() {
+                cb.apply(&mut logits);
+            }
             let token = argmax(&logits);
             if eos_ids
                 .iter()
@@ -569,6 +614,9 @@ impl CpuQwen3Asr {
                 break;
             }
             out.push(token);
+            if let Some(cb) = bias.as_deref_mut() {
+                cb.advance(token);
+            }
             if out.len() == max_tokens {
                 break;
             }
