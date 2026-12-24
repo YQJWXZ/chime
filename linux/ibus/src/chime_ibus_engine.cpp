@@ -1,6 +1,7 @@
 #include "chime_ibus_engine.hpp"
 
 #include "chime_ibus_keymap.hpp"
+#include "chime_voice_host.hpp"
 
 #include <ibus.h>
 
@@ -112,6 +113,8 @@ struct ChimeIbusEngine::State {
     unsigned int surrounding_cursor = 0;
     guint fallback_source = 0;
     guint aux_source = 0;
+    bool voice_ui_shown = false;
+    std::unique_ptr<chime::ChimeVoiceHost> voice_host;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
     ChimeIbusEngine *engine = nullptr;
 };
@@ -178,6 +181,27 @@ void hideAux(ChimeIbusEngine *self) {
     ibus_engine_hide_auxiliary_text(IBUS_ENGINE(self));
 }
 
+chime::VoicePhysicalKey voicePhysicalKey(guint keyval) {
+    switch (keyval) {
+    case IBUS_KEY_Shift_L:
+        return chime::VoicePhysicalKey::ShiftLeft;
+    case IBUS_KEY_Shift_R:
+        return chime::VoicePhysicalKey::ShiftRight;
+    case IBUS_KEY_Control_L:
+        return chime::VoicePhysicalKey::ControlLeft;
+    case IBUS_KEY_Control_R:
+        return chime::VoicePhysicalKey::ControlRight;
+    case IBUS_KEY_Alt_L:
+    case IBUS_KEY_Meta_L:
+        return chime::VoicePhysicalKey::AltLeft;
+    case IBUS_KEY_Alt_R:
+    case IBUS_KEY_Meta_R:
+        return chime::VoicePhysicalKey::AltRight;
+    default:
+        return chime::VoicePhysicalKey::Other;
+    }
+}
+
 void showAux(ChimeIbusEngine *self, const std::string &text) {
     cancelAuxClear(*self->state);
     ibus_engine_update_auxiliary_text(
@@ -200,6 +224,83 @@ void cancelFallbackPoll(ChimeIbusEngine::State &state) {
         g_source_remove(state.fallback_source);
         state.fallback_source = 0U;
     }
+}
+
+void showVoiceStatus(ChimeIbusEngine *self, const std::string &text) {
+    if (text.empty()) {
+        return;
+    }
+    auto &state = *self->state;
+    const glong char_count = g_utf8_strlen(text.c_str(), -1);
+    ibus_engine_update_preedit_text(IBUS_ENGINE(self),
+                                    ibus_text_new_from_string(text.c_str()),
+                                    static_cast<guint>(std::max<glong>(0, char_count)), TRUE);
+    state.voice_ui_shown = true;
+}
+
+void clearVoiceStatus(ChimeIbusEngine *self) {
+    auto &state = *self->state;
+    if (!state.voice_ui_shown) {
+        return;
+    }
+    ibus_engine_hide_preedit_text(IBUS_ENGINE(self));
+    state.voice_ui_shown = false;
+}
+
+void stopVoiceIfActive(ChimeIbusEngine *self) {
+    auto &state = *self->state;
+    if (state.voice_host && state.voice_host->active()) {
+        state.voice_host->cancel();
+    }
+    clearVoiceStatus(self);
+}
+
+void drainVoiceEvents(ChimeIbusEngine *self) {
+    auto &state = *self->state;
+    if (!state.voice_host) {
+        return;
+    }
+    for (const auto &event : state.voice_host->drainEvents()) {
+        switch (event.kind) {
+        case chime::VoiceHostEventKind::Status:
+            showVoiceStatus(self, event.text);
+            break;
+        case chime::VoiceHostEventKind::Commit:
+            clearVoiceStatus(self);
+            if (state.has_focus && !event.text.empty()) {
+                ibus_engine_commit_text(
+                    IBUS_ENGINE(self), ibus_text_new_from_string(event.text.c_str()));
+            }
+            break;
+        case chime::VoiceHostEventKind::Error:
+            clearVoiceStatus(self);
+            if (!event.text.empty()) {
+                showAux(self, event.text);
+            }
+            break;
+        case chime::VoiceHostEventKind::Idle:
+            clearVoiceStatus(self);
+            break;
+        }
+    }
+}
+
+gboolean voiceDrainIdle(gpointer data) {
+    auto *self = CHIME_IBUS_ENGINE(data);
+    if (self == nullptr || self->state == nullptr || !*self->state->alive) {
+        return G_SOURCE_REMOVE;
+    }
+    drainVoiceEvents(self);
+    return G_SOURCE_REMOVE;
+}
+
+void scheduleVoiceDrain(ChimeIbusEngine *self) {
+    if (self == nullptr || self->state == nullptr || !*self->state->alive) {
+        return;
+    }
+    // Called from the voice worker thread; always enqueue an idle so no wakeup can be lost.
+    // Coalescing through a shared source id would race with `voiceDrainIdle` on the main thread.
+    g_idle_add_full(G_PRIORITY_DEFAULT, voiceDrainIdle, g_object_ref(self), unrefEngine);
 }
 
 void destroySession(ChimeIbusEngine::State &state) {
@@ -492,6 +593,20 @@ gboolean ibusProcessKeyEvent(IBusEngine *engine, guint keyval, guint keycode, gu
     }
 
     const bool release = (state & IBUS_RELEASE_MASK) != 0U;
+
+    if (st.voice_host) {
+        const auto vk = voicePhysicalKey(keyval);
+        if (vk != chime::VoicePhysicalKey::Other && st.voice_host->handleHotkey(vk, !release)) {
+            return TRUE;
+        }
+        if (st.voice_host->active()) {
+            if (!release && keyval == IBUS_KEY_Escape) {
+                st.voice_host->cancel();
+            }
+            return TRUE;
+        }
+    }
+
     if (const auto modifier = chime::ibus::modifierKey(keyval)) {
         if (!ensureSession(self)) {
             return FALSE;
@@ -580,6 +695,7 @@ void ibusFocusIn(IBusEngine *engine) {
     auto &state = *self->state;
     state.has_focus = true;
     maybeReloadConfig(state);
+    stopVoiceIfActive(self);
     if (!ensureSession(self)) {
         clearUi(self);
         return;
@@ -602,6 +718,7 @@ void ibusFocusOut(IBusEngine *engine) {
     }
     auto &state = *self->state;
     state.has_focus = false;
+    stopVoiceIfActive(self);
     resetSession(self);
     cancelFallbackPoll(state);
     clearUi(self);
@@ -612,6 +729,7 @@ void ibusReset(IBusEngine *engine) {
     if (self == nullptr || self->state == nullptr) {
         return;
     }
+    stopVoiceIfActive(self);
     resetSession(self);
     clearUi(self);
 }
@@ -637,6 +755,7 @@ void ibusDisable(IBusEngine *engine) {
     auto &state = *self->state;
     state.enabled = false;
     state.has_focus = false;
+    stopVoiceIfActive(self);
     resetSession(self);
     cancelFallbackPoll(state);
     clearUi(self);
@@ -683,6 +802,7 @@ void ibusSetContentType(IBusEngine *engine, guint purpose, guint hints) {
         state.bridge->setSecureInput(secure);
     }
     if (secure) {
+        stopVoiceIfActive(self);
         resetSession(self);
         clearUi(self);
         return;
@@ -771,6 +891,15 @@ void chime_ibus_engine_init(ChimeIbusEngine *self) {
         }
         scheduleWakePoll(self);
     });
+    std::weak_ptr<bool> voiceAlive = state.alive;
+    state.voice_host = std::make_unique<chime::ChimeVoiceHost>(
+        state.bridge.get(), [self, voiceAlive]() {
+            auto live = voiceAlive.lock();
+            if (!live || !*live) {
+                return;
+            }
+            scheduleVoiceDrain(self);
+        });
 }
 
 void chime_ibus_engine_finalize(GObject *object) {
@@ -778,6 +907,10 @@ void chime_ibus_engine_finalize(GObject *object) {
     if (self->state != nullptr) {
         auto &state = *self->state;
         *state.alive = false;
+        if (state.voice_host) {
+            state.voice_host->shutdown();
+            state.voice_host.reset();
+        }
         cancelFallbackPoll(state);
         cancelAuxClear(state);
         if (state.bridge) {

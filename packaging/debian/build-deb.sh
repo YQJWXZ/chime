@@ -68,7 +68,7 @@ Architecture: $arch
 Maintainer: Chime Linux port maintainers
 Installed-Size: $installed_size
 Depends: fcitx5 (>= 5.1.7), fcitx5-chinese-addons, libc6, libstdc++6
-Recommends: fcitx5-frontend-gtk3 | fcitx5-frontend-gtk4 | fcitx5-frontend-qt5
+Recommends: fcitx5-frontend-gtk3 | fcitx5-frontend-gtk4 | fcitx5-frontend-qt5, pipewire-pulse | pulseaudio-utils | alsa-utils, wl-clipboard | xclip | xsel
 Section: utils
 Priority: optional
 Homepage: https://github.com/tyrchen/chime

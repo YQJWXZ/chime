@@ -197,6 +197,36 @@ std::optional<chime::ModifierKey> modifierKey(const fcitx::Key &key, const fcitx
     return classify(rawSym);
 }
 
+chime::VoicePhysicalKey voiceModifierKey(const fcitx::Key &key, const fcitx::Key &rawKey) {
+    const fcitx::KeySym sym = key.sym();
+    const fcitx::KeySym rawSym = rawKey.sym();
+    auto classify = [](fcitx::KeySym value) -> chime::VoicePhysicalKey {
+        switch (value) {
+        case FcitxKey_Shift_L:
+            return chime::VoicePhysicalKey::ShiftLeft;
+        case FcitxKey_Shift_R:
+            return chime::VoicePhysicalKey::ShiftRight;
+        case FcitxKey_Control_L:
+            return chime::VoicePhysicalKey::ControlLeft;
+        case FcitxKey_Control_R:
+            return chime::VoicePhysicalKey::ControlRight;
+        case FcitxKey_Alt_L:
+        case FcitxKey_Meta_L:
+            return chime::VoicePhysicalKey::AltLeft;
+        case FcitxKey_Alt_R:
+        case FcitxKey_Meta_R:
+            return chime::VoicePhysicalKey::AltRight;
+        default:
+            return chime::VoicePhysicalKey::Other;
+        }
+    };
+    const auto result = classify(sym);
+    if (result != chime::VoicePhysicalKey::Other) {
+        return result;
+    }
+    return classify(rawSym);
+}
+
 bool isPeriodKey(const fcitx::Key &key, const fcitx::Key &rawKey) {
     return key.sym() == FcitxKey_period || rawKey.sym() == FcitxKey_period;
 }
@@ -262,11 +292,39 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
     (void)weakAlive;
 #endif
 
+#if defined(CHIME_FCITX5_HAS_EVENT_DISPATCHER)
+    if (bridge_ && bridge_->valid()) {
+        const std::weak_ptr<bool> voiceAlive = alive_;
+        voice_host_ = std::make_unique<chime::ChimeVoiceHost>(
+            bridge_.get(), [this, voiceAlive]() {
+                auto live = voiceAlive.lock();
+                if (!live || !*live || instance_ == nullptr) {
+                    return;
+                }
+                instance_->eventDispatcher().schedule([this, voiceAlive]() {
+                    auto scheduledLive = voiceAlive.lock();
+                    if (!scheduledLive || !*scheduledLive) {
+                        return;
+                    }
+                    drainVoiceEvents();
+                });
+            });
+    }
+#endif
+
     destroyed_watcher_ = instance_->watchEvent(
         fcitx::EventType::InputContextDestroyed, fcitx::EventWatcherPhase::Default,
         [this](fcitx::Event &event) {
             auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
             if (ic) {
+                if (ic == voice_ic_) {
+                    if (voice_host_ && voice_host_->active()) {
+                        voice_host_->cancel();
+                    }
+                    voice_ic_ = nullptr;
+                    voice_ui_shown_ = false;
+                    voice_notice_shown_ = false;
+                }
                 destroySessionForContext(ic);
             }
         });
@@ -283,6 +341,14 @@ ChimeAddon::ChimeAddon(fcitx::Instance *instance)
                 const bool secure = isSecureField(ic->capabilityFlags());
                 bridge_->setSecureInput(secure);
                 if (secure) {
+                    if (ic == voice_ic_) {
+                        if (voice_host_ && voice_host_->active()) {
+                            voice_host_->cancel();
+                        }
+                        voice_ic_ = nullptr;
+                        voice_ui_shown_ = false;
+                        voice_notice_shown_ = false;
+                    }
                     bridge_->resetSession(state->session_id);
                     state->modifier.reset();
                     state->last_response = {};
@@ -298,6 +364,10 @@ ChimeAddon::~ChimeAddon() {
     *alive_ = false;
     destroyed_watcher_.reset();
     capability_watcher_.reset();
+    if (voice_host_) {
+        voice_host_->shutdown();
+        voice_host_.reset();
+    }
     if (bridge_) {
         bridge_->registerWakeCallback(nullptr);
     }
@@ -535,6 +605,95 @@ void ChimeAddon::selectCandidateGlobal(fcitx::InputContext *ic, std::size_t glob
     applyResponse(ic, state, response, false);
 }
 
+void ChimeAddon::showVoiceStatus(fcitx::InputContext *ic, const std::string &text) {
+    if (!ic || text.empty()) {
+        return;
+    }
+    auto &panel = ic->inputPanel();
+    panel.reset();
+    fcitx::Text preedit(text);
+    preedit.setCursor(static_cast<int>(text.size()));
+    panel.setPreedit(preedit);
+    if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
+        panel.setClientPreedit(preedit);
+        ic->updatePreedit();
+    }
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    voice_ui_shown_ = true;
+    voice_notice_shown_ = false;
+}
+
+void ChimeAddon::clearVoiceStatus(fcitx::InputContext *ic) {
+    if (!ic) {
+        voice_ui_shown_ = false;
+        voice_notice_shown_ = false;
+        return;
+    }
+    if (!voice_ui_shown_ && !voice_notice_shown_) {
+        return;
+    }
+    auto &panel = ic->inputPanel();
+    panel.reset();
+    if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
+        panel.setClientPreedit(fcitx::Text());
+        ic->updatePreedit();
+    }
+    auto *state = static_cast<ChimeICState *>(ic->property("chime"));
+    if (state) {
+        state->client_preedit_shown = false;
+    }
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    voice_ui_shown_ = false;
+    voice_notice_shown_ = false;
+}
+
+void ChimeAddon::showVoiceError(fcitx::InputContext *ic, const std::string &text) {
+    if (!ic || text.empty()) {
+        return;
+    }
+    clearVoiceStatus(ic);
+#if defined(CHIME_FCITX5_HAS_CUSTOM_IM_INFO)
+    instance_->showCustomInputMethodInformation(ic, text);
+#else
+    // Older Fcitx5 releases cannot show a custom toast; surface the error in the preedit until
+    // the next key press.
+    showVoiceStatus(ic, text);
+    voice_notice_shown_ = true;
+#endif
+}
+
+void ChimeAddon::drainVoiceEvents() {
+    if (!voice_host_) {
+        return;
+    }
+    for (const auto &event : voice_host_->drainEvents()) {
+        switch (event.kind) {
+        case chime::VoiceHostEventKind::Status:
+            if (voice_ic_ && !event.text.empty()) {
+                showVoiceStatus(voice_ic_, event.text);
+            }
+            break;
+        case chime::VoiceHostEventKind::Commit:
+            if (voice_ic_ && !event.text.empty()) {
+                auto *ic = voice_ic_;
+                clearVoiceStatus(ic);
+                ic->commitString(event.text);
+            }
+            break;
+        case chime::VoiceHostEventKind::Error:
+            if (voice_ic_ && !event.text.empty()) {
+                showVoiceError(voice_ic_, event.text);
+            }
+            break;
+        case chime::VoiceHostEventKind::Idle:
+            if (voice_ic_) {
+                clearVoiceStatus(voice_ic_);
+            }
+            break;
+        }
+    }
+}
+
 void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyEvent &keyEvent) {
     auto *ic = keyEvent.inputContext();
     if (!ic) {
@@ -553,6 +712,35 @@ void ChimeAddon::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx::KeyE
     const fcitx::Key key = keyEvent.key();
     const fcitx::Key rawKey = keyEvent.rawKey();
     const fcitx::KeyStates states = key.states();
+
+    if (voice_host_) {
+        if (voice_notice_shown_ && ic == voice_ic_ && !voice_host_->active()) {
+            clearVoiceStatus(ic);
+        }
+        const auto voiceKey = voiceModifierKey(key, rawKey);
+        if (voiceKey != chime::VoicePhysicalKey::Other) {
+            if (!keyEvent.isRelease() && states.test(fcitx::KeyState::Repeat)) {
+                if (voice_host_->active()) {
+                    keyEvent.filterAndAccept();
+                    return;
+                }
+            } else if (voice_host_->handleHotkey(voiceKey, !keyEvent.isRelease())) {
+                if (!keyEvent.isRelease()) {
+                    voice_ic_ = ic;
+                }
+                keyEvent.filterAndAccept();
+                return;
+            }
+        }
+        if (voice_host_->active()) {
+            if (!keyEvent.isRelease() &&
+                (key.sym() == FcitxKey_Escape || rawKey.sym() == FcitxKey_Escape)) {
+                voice_host_->cancel();
+            }
+            keyEvent.filterAndAccept();
+            return;
+        }
+    }
 
     if (const auto modifier = modifierKey(key, rawKey)) {
         if (!keyEvent.isRelease() && states.test(fcitx::KeyState::Repeat)) {
@@ -678,6 +866,13 @@ void ChimeAddon::deactivate(const fcitx::InputMethodEntry & /*entry*/,
     if (!ic) {
         return;
     }
+    if (voice_host_ && voice_host_->active()) {
+        voice_host_->cancel();
+    }
+    if (ic == voice_ic_) {
+        clearVoiceStatus(ic);
+        voice_ic_ = nullptr;
+    }
     auto *state = ensureState(ic);
     if (state && state->session_ready && bridge_) {
         bridge_->resetSession(state->session_id);
@@ -694,6 +889,13 @@ void ChimeAddon::reset(const fcitx::InputMethodEntry & /*entry*/,
     auto *ic = event.inputContext();
     if (!ic) {
         return;
+    }
+    if (voice_host_ && voice_host_->active()) {
+        voice_host_->cancel();
+    }
+    if (ic == voice_ic_) {
+        clearVoiceStatus(ic);
+        voice_ic_ = nullptr;
     }
     auto *state = ensureState(ic);
     if (state && state->session_ready && bridge_) {

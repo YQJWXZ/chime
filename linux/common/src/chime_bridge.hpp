@@ -10,6 +10,7 @@
 #include <vector>
 
 struct ChimeEngineHandle;
+struct ChimeVoiceHandle;
 
 namespace chime {
 
@@ -43,6 +44,36 @@ struct EngineResponse {
     std::size_t replace_prev_chars = 0;
     std::string toast_override;
     std::uint64_t generation_id = 0;
+};
+
+/// Linux host view of `[voice]` configuration (from `chime_get_config_json`).
+struct VoiceConfigView {
+    bool enabled = false;
+    std::string linux_hotkey = "right_control";
+    std::string trigger_mode = "hold";
+    bool live_preview = false;
+    std::uint64_t max_record_secs = 600;
+    std::string output_style = "light_clean";
+    bool allow_clipboard_fallback = false;
+    bool pangu_spacing = true;
+    bool auto_unload_idle = false;
+    std::uint64_t idle_unload_minutes = 5;
+};
+
+/// Parsed `chime_voice_snapshot` JSON.
+struct VoiceSnapshotView {
+    std::string state = "idle";
+    std::string text;
+    float level = 0.0F;
+    std::uint64_t elapsed_ms = 0;
+    bool busy = false;
+    bool loading_model = false;
+    bool has_error = false;
+    std::string error;
+    bool limit_reached = false;
+    bool replace_prev = false;
+    bool noop = false;
+    bool native_written = false;
 };
 
 /// Platform-neutral key event handed to `chime_process_key`.
@@ -166,11 +197,28 @@ public:
     [[nodiscard]] std::string getConfigString(std::string_view key,
                                               const std::string &fallback) const;
 
+    /// Reads the portable `[voice]` configuration (plus `pangu_spacing`).
+    [[nodiscard]] VoiceConfigView getVoiceConfig() const;
+
+    /// Portable CPU voice coordinator (`chime_voice_*`). Returns false and sets `error` on failure.
+    bool voiceStart(const std::string &executable_path, const std::string &model_dir,
+                    const std::string &system_prompt, const std::string &prev_commit,
+                    bool live_preview, std::uint64_t max_record_secs,
+                    const std::string &output_style, std::string *error);
+    void voicePushPcm(const float *samples, std::size_t len);
+    void voiceStop();
+    void voiceCancel();
+    void voiceEnd();
+    void voiceSetIdleTimeout(std::uint64_t idle_timeout_secs);
+    void voiceShutdownWorker();
+    [[nodiscard]] VoiceSnapshotView voiceTakeSnapshot();
+
 private:
     EngineResponse decodeAndFree(char *raw_json);
     EngineResponse decodeOwnedResponse(char *raw_json) const;
 
     ChimeEngineHandle *engine_ = nullptr;
+    ChimeVoiceHandle *voice_ = nullptr;
     std::function<void()> wake_callback_;
     std::string lastError_;
 };

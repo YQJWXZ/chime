@@ -417,8 +417,8 @@ mod tests {
 
     #[test]
     fn extracts_hotword_terms_from_prompt_payload() {
-        let prompt = "Qwen3-ASR, 小明, Qwen3-ASR\nmode: deliver\nmemory: 瘦金体, Chime\n\
-                      debug_dir: /tmp/chime\nhistory: ignored, terms\nconfusions: 甲->乙";
+        let prompt = "Qwen3-ASR, 小明, Qwen3-ASR\nmode: deliver\nmemory: 瘦金体, \
+                      Chime\ndebug_dir: /tmp/chime\nhistory: ignored, terms\nconfusions: 甲->乙";
         assert_eq!(
             extract_hotword_terms(prompt),
             vec!["Qwen3-ASR", "小明", "瘦金体", "Chime"]

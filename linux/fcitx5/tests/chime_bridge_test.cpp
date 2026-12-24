@@ -1,4 +1,5 @@
 #include "chime_bridge.hpp"
+#include "chime_voice_host.hpp"
 #include "json.hpp"
 
 #include <cmath>
@@ -87,6 +88,26 @@ void testParseEngineResponse() {
     }
     CHECK(!chime::parseEngineResponseJson("[]").has_value());
     CHECK(!chime::parseEngineResponseJson("not json").has_value());
+}
+
+void testVoiceConfigAndHostDefaults() {
+    auto bridge = chime::ChimeBridge::createInMemory();
+    const auto config = bridge->getVoiceConfig();
+    CHECK(!config.enabled);
+    CHECK(config.linux_hotkey == "right_control");
+    CHECK(config.trigger_mode == "hold");
+    CHECK(config.max_record_secs == 600);
+    CHECK(config.output_style == "light_clean");
+    CHECK(!config.auto_unload_idle);
+
+    chime::ChimeVoiceHost host(bridge.get(), [] {});
+    CHECK(!host.active());
+    // Voice is disabled by default, so the hotkey is not consumed.
+    CHECK(!host.handleHotkey(chime::VoicePhysicalKey::ControlRight, true));
+    CHECK(!host.handleHotkey(chime::VoicePhysicalKey::ControlRight, false));
+    CHECK(host.drainEvents().empty());
+    host.shutdown();
+    host.shutdown();
 }
 
 void testSplitSurroundingText() {
@@ -297,6 +318,7 @@ void testEngineFlow() {
 int main() {
     testJsonParser();
     testParseEngineResponse();
+    testVoiceConfigAndHostDefaults();
     testSplitSurroundingText();
     testModifierTapState();
     testEngineFlow();

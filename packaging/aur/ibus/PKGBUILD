@@ -10,6 +10,12 @@ url="https://github.com/YQJWXZ/chime"
 license=('custom:MITNC-1.0')
 depends=('ibus' 'libibus' 'gcc-libs')
 makedepends=('git' 'cmake' 'pkgconf' 'rust' 'cargo' 'curl' 'unzip')
+optdepends=(
+    'ibus-gtk3: GTK input method module'
+    'pipewire-pulse: parec audio capture for voice dictation'
+    'alsa-utils: arecord audio capture fallback'
+    'wl-clipboard: primary selection for voice rewrite on Wayland'
+)
 provides=('chime-ibus')
 conflicts=('chime-ibus')
 source=("$pkgname::git+$url.git#branch=feat/linux-port")

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chime_bridge.hpp"
+#include "chime_voice_host.hpp"
 
 #include <fcitx-utils/trackableobject.h>
 #include <fcitx/addoninstance.h>
@@ -69,9 +70,17 @@ private:
     void scheduleAsyncPoll();
     void maybeReloadConfig();
     void rememberConfigMtime();
+    void drainVoiceEvents();
+    void showVoiceStatus(fcitx::InputContext *ic, const std::string &text);
+    void clearVoiceStatus(fcitx::InputContext *ic);
+    void showVoiceError(fcitx::InputContext *ic, const std::string &text);
 
     fcitx::Instance *instance_ = nullptr;
     std::unique_ptr<chime::ChimeBridge> bridge_;
+    std::unique_ptr<chime::ChimeVoiceHost> voice_host_;
+    fcitx::InputContext *voice_ic_ = nullptr;
+    bool voice_ui_shown_ = false;
+    bool voice_notice_shown_ = false;
     std::string toggle_rule_ = "both_shift";
     std::filesystem::file_time_type config_mtime_{};
     bool config_mtime_known_ = false;

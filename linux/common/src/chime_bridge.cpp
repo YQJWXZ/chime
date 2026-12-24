@@ -267,9 +267,14 @@ std::unique_ptr<ChimeBridge> ChimeBridge::createInMemory() {
     return std::make_unique<ChimeBridge>(chime_engine_new());
 }
 
-ChimeBridge::ChimeBridge(ChimeEngineHandle *engine) : engine_(engine) {}
+ChimeBridge::ChimeBridge(ChimeEngineHandle *engine) : engine_(engine), voice_(chime_voice_new()) {}
 
 ChimeBridge::~ChimeBridge() {
+    if (voice_) {
+        chime_voice_shutdown_worker(voice_);
+        chime_voice_free(voice_);
+        voice_ = nullptr;
+    }
     if (engine_) {
         chime_register_async_wake_callback(engine_, nullptr, nullptr);
         chime_engine_free(engine_);
@@ -471,6 +476,127 @@ std::string ChimeBridge::getConfigString(std::string_view key, const std::string
     }();
     chime_string_free(raw);
     return result;
+}
+
+VoiceConfigView ChimeBridge::getVoiceConfig() const {
+    VoiceConfigView view;
+    if (!engine_) {
+        return view;
+    }
+    char *raw = chime_get_config_json(engine_);
+    if (raw == nullptr) {
+        return view;
+    }
+    auto root = json::parse(raw);
+    chime_string_free(raw);
+    if (!root || !root->isObject()) {
+        return view;
+    }
+    view.pangu_spacing = root->boolOr("pangu_spacing", true);
+    const json::Value *voice = root->find("voice");
+    if (!voice || !voice->isObject()) {
+        return view;
+    }
+    view.enabled = voice->boolOr("enabled", false);
+    view.linux_hotkey = voice->stringOr("linux_hotkey", "right_control");
+    view.trigger_mode = voice->stringOr("trigger_mode", "hold");
+    view.live_preview = voice->boolOr("live_preview", false);
+    view.max_record_secs = voice->uintOr("max_record_secs", 600);
+    view.output_style = voice->stringOr("output_style", "light_clean");
+    view.allow_clipboard_fallback = voice->boolOr("allow_clipboard_fallback", false);
+    view.auto_unload_idle = voice->boolOr("auto_unload_idle", false);
+    view.idle_unload_minutes = voice->uintOr("idle_unload_minutes", 5);
+    return view;
+}
+
+bool ChimeBridge::voiceStart(const std::string &executable_path, const std::string &model_dir,
+                             const std::string &system_prompt, const std::string &prev_commit,
+                             bool live_preview, std::uint64_t max_record_secs,
+                             const std::string &output_style, std::string *error) {
+    if (!voice_) {
+        if (error) {
+            *error = "voice handle unavailable";
+        }
+        return false;
+    }
+    char *err = chime_voice_start(voice_, executable_path.c_str(), model_dir.c_str(),
+                                  system_prompt.c_str(), prev_commit.c_str(), live_preview,
+                                  max_record_secs, output_style.c_str());
+    if (err == nullptr) {
+        return true;
+    }
+    if (error) {
+        *error = err;
+    }
+    chime_string_free(err);
+    return false;
+}
+
+void ChimeBridge::voicePushPcm(const float *samples, std::size_t len) {
+    if (voice_ && samples != nullptr && len > 0) {
+        chime_voice_push_pcm(voice_, samples, len);
+    }
+}
+
+void ChimeBridge::voiceStop() {
+    if (voice_) {
+        chime_voice_stop(voice_);
+    }
+}
+
+void ChimeBridge::voiceCancel() {
+    if (voice_) {
+        chime_voice_cancel(voice_);
+    }
+}
+
+void ChimeBridge::voiceEnd() {
+    if (voice_) {
+        chime_voice_end(voice_);
+    }
+}
+
+void ChimeBridge::voiceSetIdleTimeout(std::uint64_t idle_timeout_secs) {
+    if (voice_) {
+        chime_voice_set_idle_timeout(voice_, idle_timeout_secs);
+    }
+}
+
+void ChimeBridge::voiceShutdownWorker() {
+    if (voice_) {
+        chime_voice_shutdown_worker(voice_);
+    }
+}
+
+VoiceSnapshotView ChimeBridge::voiceTakeSnapshot() {
+    VoiceSnapshotView view;
+    if (!voice_) {
+        return view;
+    }
+    char *raw = chime_voice_snapshot(voice_);
+    if (raw == nullptr) {
+        return view;
+    }
+    auto root = json::parse(raw);
+    chime_string_free(raw);
+    if (!root || !root->isObject()) {
+        return view;
+    }
+    view.state = root->stringOr("state", "idle");
+    view.text = root->stringOr("text");
+    view.level = static_cast<float>(root->numberOr("level", 0.0));
+    view.elapsed_ms = root->uintOr("elapsed_ms", 0);
+    view.busy = root->boolOr("busy", false);
+    view.loading_model = root->boolOr("loading_model", false);
+    if (const json::Value *err = root->find("error"); err && err->isString()) {
+        view.has_error = true;
+        view.error = err->string;
+    }
+    view.limit_reached = root->boolOr("limit_reached", false);
+    view.replace_prev = root->boolOr("replace_prev", false);
+    view.noop = root->boolOr("noop", false);
+    view.native_written = root->boolOr("native_written", false);
+    return view;
 }
 
 } // namespace chime

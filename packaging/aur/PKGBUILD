@@ -14,6 +14,9 @@ optdepends=(
     'fcitx5-gtk: GTK input method module'
     'fcitx5-qt: Qt input method module'
     'fcitx5-configtool: configure Chime in Fcitx5'
+    'pipewire-pulse: parec audio capture for voice dictation'
+    'alsa-utils: arecord audio capture fallback'
+    'wl-clipboard: primary selection for voice rewrite on Wayland'
 )
 provides=('chime-fcitx5')
 conflicts=('chime-fcitx5')

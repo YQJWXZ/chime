@@ -65,7 +65,7 @@ Architecture: $arch
 Maintainer: Chime Linux port maintainers
 Installed-Size: $installed_size
 Depends: ibus, libibus-1.0-5, libc6, libstdc++6
-Recommends: ibus-gtk3 | ibus-gtk4
+Recommends: ibus-gtk3 | ibus-gtk4, pipewire-pulse | pulseaudio-utils | alsa-utils, wl-clipboard | xclip | xsel
 Section: utils
 Priority: optional
 Homepage: https://github.com/tyrchen/chime

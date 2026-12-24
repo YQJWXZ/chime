@@ -8,10 +8,12 @@ interchangeable between the two hosts.
 The engine ships **keyboard Pinyin** (Stage-1 lattice/lexicon decoding + local user history), the
 optional pure-Rust **CPU neural reranker**, the portable **CPU rewrite model/worker** in
 `chime-rewrite`, and the portable **CPU Qwen3-ASR engine** (`chime-compute-cpu` +
-`chime-voice`). The portable Linux **voice worker** (`chime-voice-worker` / `chime_voice_worker_main`)
-and `chime_voice_*` FFI protocol/coordinator are now wired to the CPU ASR backend. The IBus engine UI
-still exposes keyboard Pinyin only; the voice/rewrite UI integration is not available yet. For the
-Fcitx5 frontend see
+`chime-voice`). The IBus engine now integrates **hold-to-talk voice dictation** and
+**selected-text voice rewrite** through the shared Linux voice host
+(`linux/common/src/chime_voice_host.{hpp,cpp}`), spawning the bundled `chime-voice-worker` /
+`chime-rewrite-worker` binaries. Model packs are not downloaded automatically and there is no
+settings GUI; see [Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite)
+and [Known limitations](#known-limitations). For the Fcitx5 frontend see
 [`linux-fcitx5.md`](linux-fcitx5.md).
 
 ## What is included
@@ -23,6 +25,7 @@ Fcitx5 frontend see
 | Entry point | `linux/ibus/src/chime_ibus_main.cpp` | Headless IBus daemon client; registers `chime` engine |
 | Component manifest | `linux/ibus/data/chime.xml.in` | `/usr/share/ibus/component/chime.xml` |
 | Shared bridge | `linux/common/src/chime_bridge.{hpp,cpp}` | Fcitx/IBus-independent wrapper over `chime-ffi`, JSON decoder, modifier-tap state machine |
+| Shared voice host | `linux/common/src/chime_voice_host.{hpp,cpp}` | Hold-to-talk microphone capture, `chime_voice_*` session orchestration, primary-selection rewrite worker client (used by both Fcitx5 and IBus) |
 | Tests | `linux/ibus/tests/chime_ibus_test.cpp`, `ibus_e2e_test.py` | Unit test (`ctest`) + isolated IBus D-Bus end-to-end suite |
 
 The engine loads `core.imedict` from `$CHIME_RESOURCES_DIR`, `<prefix>/share/chime`, or
@@ -101,6 +104,8 @@ With `IBUS_PREFIX=/usr` on Arch:
 | Path | Purpose |
 | --- | --- |
 | `/usr/lib/ibus/chime-ibus-engine` | Engine executable (on multiarch Debian: `/usr/lib/<triplet>/ibus/`) |
+| `/usr/lib/ibus/chime/chime-voice-worker` | Portable CPU voice worker (multiarch equivalent under `lib/<triplet>/ibus/chime/`) |
+| `/usr/lib/ibus/chime/chime-rewrite-worker` | Portable CPU rewrite worker (NDJSON over stdin/stdout) |
 | `/usr/share/ibus/component/chime.xml` | IBus component registration; `exec` points at the installed engine |
 | `/usr/share/chime/core.imedict` | Full offline Chinese lexicon (optional but strongly recommended) |
 | `/usr/share/doc/chime-ibus/` | Docs, license, notice |
@@ -159,6 +164,8 @@ as active input frameworks at the same time.
 | Grid navigation | `Down` opens the 5×5 grid; each further `Down` shows the next 5-candidate row, `Up` returns, `Left`/`Right` move in the row, labels are `1`–`5`, and digits or candidate clicks select the visible cell |
 | Toggle inline English | Clean tap of **Left or Right Shift** (`english_toggle_key`, default `both_shift`); status toast shows `拼 (英)`, and a second tap returns to `拼 (中)` |
 | Toggle punctuation | `Ctrl + .` switches full-width Chinese punctuation (`。，`) vs ASCII (`.,`) |
+| Voice dictation | Hold **Right Ctrl** (configurable via `[voice] linux_hotkey`) and speak; release to transcribe and insert text. `Escape` while recording cancels. |
+| Selected-text voice rewrite | Select text so it becomes the primary selection, hold the voice hotkey, speak the rewrite instruction; release inserts the rewritten text (requires rewrite model pack) |
 | Ghost completion | Not accepted on Linux yet: hidden idle `Tab` suggestions are suppressed so `Tab` always reaches the application |
 
 IBus UI notes:
@@ -175,6 +182,40 @@ IBus UI notes:
 - Password/PIN/hidden-text content types (`SetContentType`) suppress preedit, candidates, and
   commits until a normal text field is focused.
 
+## Voice dictation and selected-text rewrite
+
+IBus uses the same shared voice host and configuration as Fcitx5. Add this to
+`~/.config/chime/config.toml` (hot-reloaded on the next key press):
+
+```toml
+[voice]
+enabled = true
+linux_hotkey = "right_control"   # left/right/both control|alt|shift; "none" disables
+max_record_secs = 600
+output_style = "light_clean"
+auto_unload_idle = false
+```
+
+Requirements:
+
+1. Audio capture via `parec` (PipeWire/PulseAudio), `arecord` (ALSA), or `pw-record`; override
+   with `CHIME_AUDIO_CAPTURE_CMD` (shell command writing 16 kHz mono S16LE PCM to stdout).
+2. Voice model pack in `${XDG_DATA_HOME:-~/.local/share}/chime/models/voice/` (`voice_config.json`,
+   `model.safetensors`, `vocab.json`, `merges.txt`); override with `CHIME_VOICE_MODEL_DIR`.
+3. Rewrite model pack in `${XDG_DATA_HOME:-~/.local/share}/chime/models/rewrite/` (`config.json`,
+   tokenizer files, `model.safetensors`) for selected-text rewrite; override with
+   `CHIME_REWRITE_MODEL_DIR`.
+4. Primary selection reader: `wl-paste --primary`, `xclip`, or `xsel`; override with
+   `CHIME_PRIMARY_SELECTION_CMD`.
+
+Hold Right Ctrl, speak, release: the preedit shows status (`语音录音中…` → `语音识别中…` /
+`语音改写中…`) and the final text is committed. If primary selection is non-empty at recording
+start, the transcript is used as a rewrite instruction for the selected text; otherwise it is
+inserted directly. Escape, focus loss, a password field, or a sub-300 ms tap commits nothing.
+Worker binaries are installed under `/usr/lib/ibus/chime/` (multiarch equivalent on Debian);
+`CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` override their paths. CPU voice is **final-only**
+(no streaming previews); there is no model downloader or settings GUI.
+
 ## Known limitations
 
 - **No custom candidate window**: IBus/integration panel renders candidates. The 5×5 grid is
@@ -190,16 +231,13 @@ IBus UI notes:
   `<resources>/neural/`) enables the single-thread pure-Rust worker with prefix KV cache and
   60 ms/200 ms typing debounce. Results are delivered via GLib idle/wake polling plus a 100 ms
   fallback poll while work is pending. Missing/invalid bundles fall back to Stage-1.
-- **No voice ASR / rewrite UI / config UI**: voice dictation ASR and rewrite are not wired into the
-  IBus UI, and there is no Chime settings window; edit `~/.config/chime/config.toml` manually. On
-  the Rust side, `chime-rewrite` compiles its isolated worker protocol and portable CPU Qwen3
-  generator (`model_cpu.rs`), and the tiny-model golden test matches the Metal path's `OK!` output.
-  The portable CPU Qwen3-ASR engine now includes a framed `--voice-worker` loop (`worker_cpu.rs`),
-  the `chime-voice-worker` helper binary, and the `chime_voice_worker_main` / `chime_voice_*`
-  coordinator / `chime_voice_inprocess_*` FFI symbols. CPU worker output is **final-only** (no
-  streaming preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie
-  logit biasing and deterministic final polish are supported), and frontend voice/rewrite UI
-  integration remains pending. There is no model bundle downloader in the engine.
+- **Voice dictation and selected-text rewrite (CPU backend)** — wired into IBus through the
+  shared voice host; see [Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite).
+  Model packs must be installed manually under `${XDG_DATA_HOME}/chime/models/{voice,rewrite}`
+  (no downloader or settings GUI). CPU voice output is **final-only** (no streaming `Partial`
+  preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit
+  biasing and deterministic final polish are supported). Selected-text rewrite relies on the
+  primary selection; apps that do not expose one require `CHIME_PRIMARY_SELECTION_CMD`.
 - **Linux host coverage**: the IBus frontend is tested headlessly against IBus D-Bus; real
   desktop re-testing across GNOME/Wayland/X11 and GTK/Qt apps is still recommended (see checklist).
 
@@ -222,10 +260,11 @@ make linux-core-dict   # if dist/core.imedict is missing
 make ibus-e2e          # requires ibus, dbus-run-session, python3-gi + IBus typelib
 ```
 
-The automated E2E suite (34 checks) covers Pinyin preedit/candidates, Space/digit selection, grid
+The automated E2E suite (41 checks) covers Pinyin preedit/candidates, Space/digit selection, grid
 Down/Up/Right paging and grid digit selection, Shift-tap English mode + status toast, autocorrect
 `Teh ` → `The ` with `DeleteSurroundingText`, Backspace undo, punctuation toggle, password-field
-suppression/recovery, and non-SurroundingText Backspace fallback.
+suppression/recovery, non-SurroundingText Backspace fallback, and voice dictation / selected-text
+rewrite / Escape cancel through isolated fake workers and capture input.
 
 After installing on a real desktop, verify:
 
@@ -240,6 +279,8 @@ After installing on a real desktop, verify:
 | Punctuation | Press `.`, then `Ctrl + .`, then `.` again | `。` commits first; after toggle ASCII `.` passes through |
 | Password field | Focus a password prompt and type `nihao` | No preedit/candidates/commit; normal input recovers after leaving field |
 | Multi-app | Switch between two apps while composing | Per-context composition; no stale preedit in the other app |
+| Voice dictation | Install model packs and enable `[voice] enabled = true`; hold Right Ctrl, speak, release | Preedit shows recording/recognizing status; transcript commits at cursor |
+| Voice rewrite | Select text (primary selection), hold Right Ctrl, speak instruction, release | Rewritten text commits; Escape cancels without inserting |
 | Wayland/GNOME | Log in with GNOME/Wayland and repeat typing/commit/autocorrect | Engine selected by IBus; app receives commit/delete-surrounding signals |
 
 ## Troubleshooting
@@ -268,7 +309,10 @@ After installing on a real desktop, verify:
 This completes the second Linux host planned in
 [`docs/adr/0001-linux-port-and-compute-backend.md`](adr/0001-linux-port-and-compute-backend.md)
 (Phase 3: Fcitx5 first, IBus second). Both hosts share `linux/common/src/chime_bridge.*`, the
-`core.imedict` lexicon, and `config.toml`. The portable CPU rewrite model/worker, voice worker +
-FFI protocol path, and shared voice polish pipeline are also built on Linux. Remaining Linux
-follow-ups are community desktop testing (GNOME/Wayland and Qt apps), optional CPU rerank tuning on
-full-size models, and frontend integration for voice/rewrite UI (Phase 5 follow-ups).
+`core.imedict` lexicon, `config.toml`, and the shared Linux voice host
+(`linux/common/src/chime_voice_host.{hpp,cpp}`). Both IBus and Fcitx5 now wire hold-to-talk voice
+dictation and primary-selection rewrite through bundled `chime-voice-worker` /
+`chime-rewrite-worker` binaries (Phase 5 frontend integration). Remaining Linux follow-ups are
+community desktop testing (GNOME/Wayland and Qt apps), optional CPU rerank tuning on full-size
+models, real voice/rewrite model validation, and CPU/streaming voice parity (live preview cache,
+`BI-12L` rescuer, neural Pass-2 delivery).

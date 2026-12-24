@@ -115,7 +115,13 @@ pub struct VoiceConfig {
     pub enabled: bool,
     /// Modifier held to dictate (`right_option`, `left_option`, `any_option`, `right_command`,
     /// `right_control`, `fn`).
+    #[serde(default = "default_voice_hotkey")]
     pub hotkey: String,
+    /// Linux input-method hold-to-talk key (`right_control`, `left_control`, `both_control`,
+    /// `right_alt`, `left_alt`, `both_alt`, `right_shift`, `left_shift`, or `none`). Linux
+    /// frontends use this instead of the macOS-specific `hotkey` default.
+    #[serde(default = "default_linux_hotkey")]
+    pub linux_hotkey: String,
     /// Hotkey trigger behavior (`"hold"` = hold-to-talk default, `"hybrid"` = Typeless-style short
     /// tap to toggle hands-free or hold-to-talk, `"toggle"` = pure tap-to-toggle, GitHub #87).
     pub trigger_mode: String,
@@ -145,11 +151,20 @@ pub struct VoiceConfig {
     pub idle_unload_minutes: u64,
 }
 
+fn default_voice_hotkey() -> String {
+    "right_option".to_string()
+}
+
+fn default_linux_hotkey() -> String {
+    "right_control".to_string()
+}
+
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
             enabled: false,
             hotkey: "right_option".to_string(),
+            linux_hotkey: default_linux_hotkey(),
             trigger_mode: "hold".to_string(),
             live_preview: true,
             context_biasing: true,
@@ -512,6 +527,7 @@ tier2_alpha = -0.5
         assert!(defaults.voice.live_preview);
         assert!(defaults.voice.context_biasing);
         assert_eq!(defaults.voice.hotkey, "right_option");
+        assert_eq!(defaults.voice.linux_hotkey, "right_control");
         assert_eq!(defaults.voice.max_record_secs, 600);
         assert_eq!(defaults.voice.output_style, "light_clean");
         assert_eq!(defaults.voice.custom_fillers, "");

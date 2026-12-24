@@ -347,8 +347,12 @@ refactor(compute): introduce model-level compute backend trait and CPU reference
   `chime_voice_inprocess_*` under `voice-cpu`, and the `chime-voice-worker` binary. Final-only
   output with decoding-time hotword trie logit biasing (no streaming preview cache, `BI-12L`
   rescuer, or neural Pass-2 delivery).
-- [ ] Frontend UI integration for voice dictation and selected-text rewrite, plus CPU/streaming
-  voice parity follow-ups (preview cache, `BI-12L` rescuer).
+- [x] Frontend UI integration for voice dictation and selected-text rewrite via the shared Linux
+  voice host in both Fcitx5 and IBus (`chime_voice_host.{hpp,cpp}`), bundled
+  `chime-voice-worker` / `chime-rewrite-worker` binaries, configurable `[voice] linux_hotkey`,
+  status preedit/toast, primary-selection rewrite, and isolated fake-worker E2E coverage.
+- [ ] CPU/streaming voice parity follow-ups (streaming preview cache, `BI-12L` rescuer, neural
+  Pass-2 delivery) and real-model desktop validation.
 - Gate behind feature flags; disable cleanly on unsupported platforms.
 - Evaluate using existing `benchmarks/` and `chime replay-gate` where portable.
 

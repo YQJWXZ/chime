@@ -18,12 +18,20 @@ simultaneously).
 | Host | Path | Purpose |
 | --- | --- | --- |
 | Fcitx5 | `/usr/lib/.../fcitx5/libchime-fcitx5.so` | Fcitx5 addon shared library |
+| Fcitx5 | `/usr/lib/.../fcitx5/chime/chime-voice-worker` | Shared portable CPU voice worker (Fcitx5 package copy) |
+| Fcitx5 | `/usr/lib/.../fcitx5/chime/chime-rewrite-worker` | Shared portable CPU rewrite worker (Fcitx5 package copy) |
 | Fcitx5 | `/usr/share/fcitx5/addon/chime.conf` | Fcitx5 addon registration |
 | Fcitx5 | `/usr/share/fcitx5/inputmethod/chime.conf` | Fcitx5 input-method metadata ("Chime 拼音") |
 | IBus | `/usr/lib/ibus/chime-ibus-engine` (multiarch `lib/<triplet>/ibus/`) | IBus engine executable |
+| IBus | `/usr/lib/ibus/chime/chime-voice-worker` | Shared portable CPU voice worker (IBus package copy) |
+| IBus | `/usr/lib/ibus/chime/chime-rewrite-worker` | Shared portable CPU rewrite worker (IBus package copy) |
 | IBus | `/usr/share/ibus/component/chime.xml` | IBus component registration with absolute engine path |
 | Shared | `/usr/share/chime/core.imedict` | Full offline Chinese lexicon |
 | Shared | `/usr/share/doc/<package>/` | Host docs, license, example environment file |
+
+The two frontends install separate copies of the worker binaries under their own `lib` directory
+so the `.deb`/AUR packages do not conflict when both are installed. Each binary has the compiled
+path baked in; `CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` override it if needed.
 
 ## Install options
 
@@ -153,6 +161,42 @@ When Shift tap works, the Chime status reads `拼 (英)` (not `en` from `keyboar
 IBus does not normally bind bare Shift taps, so the default Chime configuration works without
 extra hotkey changes.
 
+## Voice dictation and selected-text rewrite
+
+Both frontends integrate the shared Linux voice host (`linux/common/src/chime_voice_host.*`).
+Enable it in `~/.config/chime/config.toml`:
+
+```toml
+[voice]
+enabled = true
+linux_hotkey = "right_control"   # left/right/both control|alt|shift; "none" disables
+max_record_secs = 600
+output_style = "light_clean"
+auto_unload_idle = false
+```
+
+Hold the hotkey (default Right Ctrl), speak, and release. If the primary selection is non-empty
+when recording starts, the transcript is treated as a rewrite instruction for that selected text;
+otherwise it is inserted as a transcript. Escape, focus loss, password fields, and taps shorter
+than 300 ms commit nothing.
+
+Runtime requirements:
+
+- Audio capture: `parec` (PipeWire/PulseAudio), `arecord` (ALSA), or `pw-record`; or set
+  `CHIME_AUDIO_CAPTURE_CMD` to a shell command that writes 16 kHz mono S16LE PCM to stdout.
+- Primary selection (rewrite mode): `wl-paste --primary` (Wayland), `xclip`, or `xsel`; or set
+  `CHIME_PRIMARY_SELECTION_CMD`.
+- Voice model pack in `${XDG_DATA_HOME:-~/.local/share}/chime/models/voice/` with
+  `voice_config.json`, `model.safetensors`, `vocab.json`, `merges.txt` (override with
+  `CHIME_VOICE_MODEL_DIR`).
+- Rewrite model pack in `${XDG_DATA_HOME:-~/.local/share}/chime/models/rewrite/` with
+  `config.json`, tokenizer files, and `model.safetensors` (override with
+  `CHIME_REWRITE_MODEL_DIR`).
+
+There is no model downloader or settings GUI yet: copy model packs manually and edit
+`config.toml`. CPU voice output is final-only (no streaming preview). Fcitx5 wake delivery
+requires Fcitx5 `>= 5.1.9`.
+
 ## Verification
 
 - Headless unit tests:
@@ -177,9 +221,9 @@ extra hotkey changes.
   fallback otherwise), plus the portable CPU rewrite model/worker (`chime-rewrite`), portable CPU
   voice worker + `chime_voice_*` protocol/FFI (`chime-voice-worker` / `chime_voice_worker_main`),
   and shared voice transcript-polish pipeline. CPU voice worker output is final-only with
-  decoding-time hotword trie logit biasing (no streaming preview cache or neural Pass-2 delivery).
-  Desktop voice/rewrite UI integration is not available yet; the input-method frontends still
-  expose keyboard Pinyin only.
+  decoding-time hotword trie logit biasing (no streaming preview cache, `BI-12L` rescuer, or
+  neural Pass-2). Both frontends wire hold-to-talk dictation and selected-text voice rewrite
+  through the shared voice host; model packs are installed manually (no downloader/settings UI).
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per
   session. Real desktop verification on GNOME/Wayland/X11 and GTK/Qt apps is still recommended.
 - No custom Chime candidate window on Linux: the host panel renders preedit/candidates; the 5×5

@@ -5,9 +5,14 @@ This guide covers the experimental Linux host for Chime: a native **Fcitx5** inp
 
 The Linux milestone ships **keyboard Pinyin** (Stage-1 lattice/lexicon decoding + local user
 history), an optional pure-Rust **CPU neural reranker** when a compatible text-model bundle is
-installed, the portable **CPU rewrite model + worker** (`chime-rewrite`), and a portable **CPU Qwen3-ASR
-engine** (`chime-compute-cpu` + `chime-voice`). The portable Linux **voice worker** (`chime-voice-worker` / `chime_voice_worker_main`) and `chime_voice_*` FFI protocol/coordinator are now wired to the CPU ASR backend. The Fcitx5 addon UI still exposes keyboard Pinyin
-only; the voice/rewrite UI integration is not available yet. See [Known limitations](#known-limitations).
+installed, the portable **CPU rewrite model + worker** (`chime-rewrite`), and a portable **CPU
+Qwen3-ASR engine** (`chime-compute-cpu` + `chime-voice`). The Fcitx5 addon now integrates
+**hold-to-talk voice dictation** and **selected-text voice rewrite** through the shared Linux
+voice host (`linux/common/src/chime_voice_host.{hpp,cpp}`), spawning the bundled
+`chime-voice-worker` / `chime-rewrite-worker` binaries. Model packs are not downloaded
+automatically and there is still no settings GUI; see
+[Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite) and
+[Known limitations](#known-limitations).
 
 ## What is included
 
@@ -15,6 +20,7 @@ only; the voice/rewrite UI integration is not available yet. See [Known limitati
 | --- | --- | --- |
 | Fcitx5 addon | `linux/fcitx5/src/chime_addon.{hpp,cpp}` | Engine/session lifecycle, key mapping, preedit + candidate UI, context sync |
 | Shared bridge | `linux/common/src/chime_bridge.{hpp,cpp}` | Fcitx5/IBus-independent wrapper over `chime-ffi` plus JSON decoding and modifier-tap state machine (also used by the IBus frontend) |
+| Shared voice host | `linux/common/src/chime_voice_host.{hpp,cpp}` | Hold-to-talk microphone capture, `chime_voice_*` session orchestration, primary-selection rewrite worker client (used by both Fcitx5 and IBus) |
 | JSON parser | `linux/common/src/json.{hpp,cpp}` | Dependency-free `EngineResponse` parser |
 | Tests | `linux/fcitx5/tests/chime_bridge_test.cpp` | Headless bridge/state-machine tests (`ctest`) |
 | Addon metadata | `linux/fcitx5/data/chime.conf`, `chime-inputmethod.conf` | Fcitx5 addon + `Chime 拼音` input-method registration |
@@ -54,6 +60,8 @@ sudo pacman -S --needed base-devel cmake pkgconf jq fcitx5 fcitx5-chinese-addons
 make fcitx5-test          # builds libchime_ffi.a, addon, and runs headless bridge tests
 sudo make fcitx5-install  # installs prebuilt files (no build/rustup under sudo):
                           #   /usr/lib/fcitx5/libchime-fcitx5.so
+                          #   /usr/lib/fcitx5/chime/chime-voice-worker
+                          #   /usr/lib/fcitx5/chime/chime-rewrite-worker
                           #   /usr/share/fcitx5/addon/chime.conf
                           #   /usr/share/fcitx5/inputmethod/chime.conf
 ```
@@ -197,6 +205,8 @@ The addon searches for `core.imedict` in this order: `$CHIME_RESOURCES_DIR`,
 | Grid navigation | `Down` expands candidates into 5-row grid pages: the first `Down` opens the grid, each further `Down` moves to the next row (5 candidates, labels `1`–`5`), `Up` moves back, `Left`/`Right` move within a row, and `1`–`5` or clicking selects the visible cell |
 | Toggle English mode | Clean tap of **Left or Right Shift** (default `both_shift`); in English mode keys pass through to the app and the status shows `拼 (英)` |
 | Toggle punctuation | `Ctrl + .` switches full-width Chinese punctuation on/off |
+| Voice dictation | Hold **Right Ctrl** (configurable via `[voice] linux_hotkey`) and speak; release to transcribe and insert the text. `Escape` while recording cancels. |
+| Selected-text voice rewrite | Select text in an app so it becomes the primary selection, then hold the voice hotkey and speak the rewrite instruction; release to replace with the rewritten text (requires rewrite model pack) |
 | Ghost completion | Not accepted on Linux yet: hidden idle `Tab` suggestions are suppressed so `Tab` always reaches the application (no ghost preview is drawn yet) |
 
 Configuration lives in `~/.config/chime/config.toml` and is shared with the engine (scheme, fuzzy
@@ -204,6 +214,51 @@ Pinyin, Pangu spacing, candidate layout, paging shortcuts, `english_toggle_key`,
 watches the file's modification time and hot-reloads `config.toml` (including
 `english_toggle_key`) on the next key press or input-method activation; no Fcitx restart is needed.
 On Linux there is no Fcitx settings panel for these options yet.
+
+### Voice dictation and selected-text rewrite
+
+The addon ships a shared voice host that is disabled until `[voice] enabled = true` is set in
+`~/.config/chime/config.toml` (config changes are hot-reloaded; no restart needed). The default
+Linux hold-to-talk key is **Right Ctrl**:
+
+```toml
+[voice]
+enabled = true
+linux_hotkey = "right_control"   # left/right/both control|alt|shift; "none" disables
+max_record_secs = 600
+output_style = "light_clean"
+auto_unload_idle = false
+```
+
+Voice input needs:
+
+1. **Audio capture tool**: `parec` (PipeWire/PulseAudio), `arecord` (ALSA) or `pw-record`
+   (PipeWire). Or set `CHIME_AUDIO_CAPTURE_CMD` to a shell command that writes raw 16 kHz mono
+   S16LE PCM to stdout.
+2. **Voice model pack** in `${XDG_DATA_HOME:-~/.local/share}/chime/models/voice/` containing
+   `voice_config.json`, `model.safetensors`, `vocab.json`, and `merges.txt`. Override the
+   directory with `CHIME_VOICE_MODEL_DIR`.
+3. **Rewrite model pack** (only for selected-text rewrite) in
+   `${XDG_DATA_HOME:-~/.local/share}/chime/models/rewrite/` containing `config.json`, tokenizer
+   files, and `model.safetensors`. Override with `CHIME_REWRITE_MODEL_DIR`.
+4. Optional selected-text capture: primary selection is read with `wl-paste --primary`
+   (Wayland), `xclip`, or `xsel`. Override with `CHIME_PRIMARY_SELECTION_CMD`.
+
+Behaviour:
+
+- Hold the hotkey, speak, release. The preedit shows progress (`语音录音中…`, then
+  `语音识别中…` / `语音改写中…`), and the final text is committed to the focused client.
+- If primary selection is non-empty when recording starts, the transcript is treated as a
+  rewrite instruction for that selected text and the rewritten result is committed. Otherwise
+  the transcript is inserted directly.
+- Release before 300 ms (or cancel with `Escape`, switching input contexts, or entering a
+  password field) commits nothing.
+- On Fcitx5 `>= 5.1.9` the worker wakes the UI through `EventDispatcher`; older Fcitx5 builds
+  disable the voice hotkey because they lack cross-thread event scheduling.
+- On Linux the CPU voice backend is **final-only**: audio is captured to a temporary file and
+  transcribed after release, so live streaming previews (`live_preview`) are not shown. Worker
+  binaries are installed under `/usr/lib/fcitx5/chime/` (Arch) or the multiarch equivalent; set
+  `CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` to override their paths.
 
 ### Shift-tap vs Fcitx trigger keys (important)
 
@@ -257,18 +312,15 @@ file, and `packaging/linux/README.md` documents the same setup.
   build reports ~467 ms load, ~234 ms for a warm same-prefix batch (10-token prefix, 6
   candidates), and ~470 ms after a changed prefix. Scores still execute on a single worker
   thread; keystrokes remain on the Stage-1 path while a batch runs.
-- **CPU rewrite model/worker and CPU voice worker available; frontend UI integration pending**:
-  `chime-rewrite` compiles its isolated `--rewrite-worker` protocol and a portable CPU Qwen3
-  generator on Linux (`crates/rewrite/src/model_cpu.rs`, backed by `chime-compute-cpu`). The
-  named golden tiny-model test produces the same `OK!` greedy output as the Metal path, and
-  `chime_classify_selection_intent` plus `chime_voice_polish_text` are live in the Linux FFI build.
-  The portable CPU voice path now includes `chime-voice`'s framed `--voice-worker` loop
-  (`worker_cpu.rs`), the `chime-voice-worker` helper binary, and the `chime_voice_worker_main` /
-  `chime_voice_*` coordinator / `chime_voice_inprocess_*` FFI symbols. CPU worker output is
-  **final-only** (no streaming `Partial` preview cache, `BI-12L` rescuer, or neural Pass-2
-  delivery; decoding-time hotword trie logit biasing and the shared deterministic final polish
-  pipeline are supported), and desktop voice / rewrite UI integration remains pending. There is no
-  model bundle downloader in the engine.
+- **Voice dictation and selected-text rewrite (CPU backend)**: frontends now wire hold-to-talk
+  voice dictation and primary-selection rewrite through the shared Linux voice host and bundled
+  `chime-voice-worker` / `chime-rewrite-worker` binaries. Voice/rewrite model packs must be
+  installed manually under `${XDG_DATA_HOME:-~/.local/share}/chime/models/{voice,rewrite}` (there
+  is no model downloader or settings GUI). CPU voice output is **final-only** (no streaming
+  `Partial` preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie
+  logit biasing and the shared deterministic final polish pipeline are supported). Selected-text
+  rewrite relies on the X11/Wayland primary selection; apps that do not expose a selection there
+  require `CHIME_PRIMARY_SELECTION_CMD`. Voice wake delivery requires Fcitx5 `>= 5.1.9`.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact
@@ -311,10 +363,12 @@ make linux-core-dict  # if dist/core.imedict is missing
 make fcitx5-e2e     # isolated Fcitx5 D-Bus end-to-end test (needs fcitx5, dbus-run-session, python3-gi)
 ```
 
-The Fcitx5 E2E suite covers Pinyin preedit/candidates, Space/digit selection, expanded grid
-paging/Up/Right/selection, Shift-tap inline English autocorrect + Backspace undo, `Ctrl+.`
-punctuation toggle, password-field suppression/recovery, and non-SurroundingText fallback.
-Still verify real desktop integrations (X11/Wayland, GTK/Qt apps, and multiple apps) manually:
+The Fcitx5 E2E suite (35 checks) covers Pinyin preedit/candidates, Space/digit selection, expanded
+grid paging/Up/Right/selection, Shift-tap inline English autocorrect + Backspace undo, `Ctrl+.`
+punctuation toggle, password-field suppression/recovery, non-SurroundingText fallback, and voice
+dictation / selected-text rewrite / Escape cancel driven by isolated fake workers and capture.
+Still verify real desktop integrations (X11/Wayland, GTK/Qt apps, multiple apps, and real voice /
+rewrite model packs) manually:
 
 | Area | Steps | Expected |
 | --- | --- | --- |
@@ -326,6 +380,9 @@ Still verify real desktop integrations (X11/Wayland, GTK/Qt apps, and multiple a
 | Raw commit / cancel | Compose and press `Enter`; compose and press `Escape` | `Enter` commits raw letters; `Escape` cancels composition |
 | English toggle | Tap Left Shift once, type `hello`, tap Left Shift again | Status shows `拼 (英)`; `hello` goes to app; second tap returns to Chinese |
 | English auto-correct | In a non-terminal app, tap Shift to enter `英`, type `Teh` then `Space`; press `Backspace` once | `Teh ` becomes `The ` (toast `Teh → The`); immediate Backspace restores `Teh` (terminals are excluded by design) |
+| Voice dictation | Install model packs and enable `[voice] enabled = true`; in a text field hold Right Ctrl, say a phrase, release | Preedit shows `语音录音中…` then `语音识别中…`; transcript is committed at the cursor |
+| Voice rewrite | Select text in an app (so it becomes primary selection), hold Right Ctrl, speak an instruction, release | Preedit shows `语音改写中…`; rewritten text replaces the committed selection |
+| Voice cancel | Hold Right Ctrl, then press `Escape` before release | Recording stops; nothing is committed |
 | Punctuation | In Chinese mode press `.`; press `Ctrl + .`; press `.` again | First commits `。`; after toggle, `.` commits ASCII `.` |
 | Password field | Focus a password field (e.g. login prompt) | No candidates/preedit; keystrokes reach the field unchanged |
 | Context sync | Type `我有` then `100` with Pangu spacing enabled | Spacing behavior matches `chime_core` / macOS (when client provides surrounding text) |

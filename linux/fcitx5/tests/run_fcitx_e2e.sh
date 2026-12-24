@@ -39,8 +39,29 @@ fi
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/chime-fcitx5-e2e.XXXXXX")"
 log="$tmp/fcitx5.log"
 mkdir -p "$tmp/config/fcitx5" "$tmp/data" "$tmp/home" \
-    "$tmp/xdg-config" "$tmp/xdg-data" "$tmp/xdg-cache" "$tmp/run"
+    "$tmp/xdg-config/chime" "$tmp/xdg-data" "$tmp/xdg-cache" "$tmp/run" \
+    "$tmp/models/voice" "$tmp/models/rewrite"
 chmod 700 "$tmp/run"
+cat > "$tmp/xdg-config/chime/config.toml" <<'EOF'
+[voice]
+enabled = true
+linux_hotkey = "right_control"
+max_record_secs = 30
+auto_unload_idle = false
+EOF
+printf '{}\n' > "$tmp/models/voice/voice_config.json"
+: > "$tmp/models/voice/model.safetensors"
+: > "$tmp/models/voice/vocab.json"
+: > "$tmp/models/voice/merges.txt"
+printf '{}\n' > "$tmp/models/rewrite/config.json"
+: > "$tmp/primary.txt"
+export CHIME_E2E_PRIMARY_FILE="$tmp/primary.txt"
+export CHIME_AUDIO_CAPTURE_CMD="python3 $repo/linux/common/tests/fake_audio_capture.py"
+export CHIME_VOICE_WORKER="$repo/linux/common/tests/fake_voice_worker.py"
+export CHIME_REWRITE_WORKER="$repo/linux/common/tests/fake_rewrite_worker.py"
+export CHIME_VOICE_MODEL_DIR="$tmp/models/voice"
+export CHIME_REWRITE_MODEL_DIR="$tmp/models/rewrite"
+export CHIME_PRIMARY_SELECTION_CMD='if [ -s "$CHIME_E2E_PRIMARY_FILE" ]; then cat "$CHIME_E2E_PRIMARY_FILE"; fi'
 
 cleanup() {
     if [ -n "${fcitx_pid:-}" ] && kill -0 "$fcitx_pid" 2>/dev/null; then

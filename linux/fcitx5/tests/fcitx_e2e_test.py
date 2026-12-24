@@ -15,6 +15,8 @@ Coverage:
   * `Ctrl + .` punctuation toggle and pass-through when punctuation is off
   * Password / secure input suppression and recovery after leaving the password field
   * Non-SurroundingText fallback via ForwardKey(BackSpace) injections
+  * Hold-to-talk voice dictation (right Control) via fake voice worker + fake capture
+  * Selected-text voice rewrite via primary-selection capture + fake rewrite worker
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ KEY_UP = 0xFF52
 KEY_RIGHT = 0xFF53
 KEY_DOWN = 0xFF54
 KEY_SHIFT_L = 0xFFE1
+KEY_CONTROL_R = 0xFFE4
 STATE_SHIFT = 1 << 0
 STATE_CTRL = 1 << 2
 
@@ -251,6 +254,71 @@ def preedit_text(ui) -> str:
     return "".join(text for text, _attr in ui[0]) if ui else ""
 
 
+def wait_until(predicate, timeout: float = 8.0) -> bool:
+    deadline = time.monotonic() + timeout
+    context = GLib.MainContext.default()
+    while time.monotonic() < deadline:
+        while context.iteration(False):
+            pass
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return bool(predicate())
+
+
+def set_primary_selection(text: str) -> None:
+    path = os.environ.get("CHIME_E2E_PRIMARY_FILE")
+    if not path:
+        raise RuntimeError("CHIME_E2E_PRIMARY_FILE is not set")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def test_voice() -> None:
+    ctx = InputContext("firefox")
+    try:
+        # Hold-to-talk dictation: fake capture -> fake voice worker -> CommitString.
+        set_primary_selection("")
+        ctx.clear()
+        handled = ctx.key(KEY_CONTROL_R, STATE_CTRL, False)
+        check(handled is True, "Right Ctrl press starts voice dictation")
+        ctx.pump(350)
+        handled = ctx.key(KEY_CONTROL_R, 0, True)
+        check(handled is True, "Right Ctrl release stops voice recording")
+        committed = wait_until(lambda: bool(ctx.signals("CommitString")))
+        check(
+            committed and ctx.signals("CommitString")[-1] == ("你好世界",),
+            "hold-to-talk dictation commits the voice transcript",
+        )
+
+        # Selected text + spoken instruction routes through the rewrite worker.
+        set_primary_selection("草稿文本")
+        ctx.clear()
+        handled = ctx.key(KEY_CONTROL_R, STATE_CTRL, False)
+        check(handled is True, "Right Ctrl press starts voice rewrite")
+        ctx.pump(350)
+        ctx.key(KEY_CONTROL_R, 0, True)
+        committed = wait_until(lambda: bool(ctx.signals("CommitString")))
+        check(
+            committed and ctx.signals("CommitString")[-1] == ("改写:草稿文本->你好世界",),
+            "voice rewrite commits the rewritten selection",
+        )
+
+        # Escape cancels an in-flight recording without committing anything.
+        set_primary_selection("")
+        ctx.clear()
+        ctx.key(KEY_CONTROL_R, STATE_CTRL, False)
+        ctx.pump(150)
+        handled = ctx.key(KEY_ESCAPE, 0, False)
+        check(handled is True, "Escape cancels active voice recording")
+        ctx.pump(500)
+        ctx.key(KEY_CONTROL_R, 0, True)
+        ctx.pump(200)
+        check(not ctx.signals("CommitString"), "cancelled voice recording commits nothing")
+    finally:
+        ctx.close()
+
+
 def run_tests() -> None:
     wait_for_fcitx()
     ctx = InputContext("firefox")
@@ -392,6 +460,7 @@ def run_tests() -> None:
     finally:
         ctx.close()
 
+    test_voice()
     print(f"All Fcitx5 end-to-end tests passed ({_checks} checks).")
 
 

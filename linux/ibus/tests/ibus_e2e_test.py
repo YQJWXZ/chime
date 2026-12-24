@@ -16,6 +16,8 @@ Coverage:
   * `Ctrl + .` punctuation toggle and pass-through when punctuation is off
   * Password / secure input suppression and recovery after leaving the password field
   * Non-SurroundingText fallback via ForwardKey(BackSpace) injections
+  * Hold-to-talk voice dictation (right Control) via fake voice worker + fake capture
+  * Selected-text voice rewrite via primary-selection capture + fake rewrite worker
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ KEY_UP = 0xFF52
 KEY_RIGHT = 0xFF53
 KEY_DOWN = 0xFF54
 KEY_SHIFT_L = 0xFFE1
+KEY_CONTROL_R = 0xFFE4
 STATE_SHIFT = 1 << 0
 STATE_CTRL = 1 << 2
 STATE_RELEASE = 1 << 30  # IBUS_RELEASE_MASK
@@ -384,6 +387,64 @@ def test_fallback_without_surrounding(caps: int = CLIENT_CAPS) -> None:
         client.close()
 
 
+def wait_until(predicate, timeout: float = 8.0) -> bool:
+    deadline = time.monotonic() + timeout
+    context = GLib.MainContext.default()
+    while time.monotonic() < deadline:
+        while context.iteration(False):
+            pass
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return bool(predicate())
+
+
+def set_primary_selection(text: str) -> None:
+    path = os.environ.get("CHIME_E2E_PRIMARY_FILE")
+    if not path:
+        raise RuntimeError("CHIME_E2E_PRIMARY_FILE is not set")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def test_voice(client: Client) -> None:
+    set_primary_selection("")
+    client.clear()
+    handled = client.key(KEY_CONTROL_R, STATE_CTRL)
+    check(handled is True, "Right Ctrl press starts voice dictation")
+    pump(350)
+    handled = client.key(KEY_CONTROL_R, STATE_RELEASE)
+    check(handled is True, "Right Ctrl release stops voice recording")
+    committed = wait_until(lambda: bool(client.sigs("commit")))
+    check(
+        committed and client.sigs("commit")[-1] == ("你好世界",),
+        "hold-to-talk dictation commits the voice transcript",
+    )
+
+    set_primary_selection("草稿文本")
+    client.clear()
+    handled = client.key(KEY_CONTROL_R, STATE_CTRL)
+    check(handled is True, "Right Ctrl press starts voice rewrite")
+    pump(350)
+    client.key(KEY_CONTROL_R, STATE_RELEASE)
+    committed = wait_until(lambda: bool(client.sigs("commit")))
+    check(
+        committed and client.sigs("commit")[-1] == ("改写:草稿文本->你好世界",),
+        "voice rewrite commits the rewritten selection",
+    )
+
+    set_primary_selection("")
+    client.clear()
+    client.key(KEY_CONTROL_R, STATE_CTRL)
+    pump(150)
+    handled = client.key(KEY_ESCAPE)
+    check(handled is True, "Escape cancels active voice recording")
+    pump(500)
+    client.key(KEY_CONTROL_R, STATE_RELEASE)
+    pump(200)
+    check(not client.sigs("commit"), "cancelled voice recording commits nothing")
+
+
 def run_tests() -> None:
     wait_for_ibus()
     client = Client("main")
@@ -393,6 +454,7 @@ def run_tests() -> None:
         test_english_autocorrect(client)
         test_punctuation(client)
         test_secure_input(client)
+        test_voice(client)
     finally:
         client.close()
     test_fallback_without_surrounding()
