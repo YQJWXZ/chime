@@ -603,7 +603,7 @@ impl Qwen3RewriteModel {
 
     /// Releases cached KV memory while idle.
     pub fn trim_memory(&self) {
-        self.generator.borrow_mut().reset_cache();
+        self.generator.borrow_mut().release_cache();
     }
 
     /// Returns the loaded model's configuration.
@@ -669,8 +669,30 @@ impl Qwen3RewriteModel {
         }
     }
 
-    /// Pre-warms the voice polish prefix (no-op on CPU; each call reuses the current sequence).
-    pub const fn warmup_voice_polish_prefix(&self) {}
+    /// Pre-warms the CPU KV prefix cache for the small, prompt-invariant `ChatML` header
+    /// (`<|im_start|>system ... <|im_start|>user`) shared by every rewrite and voice-polish
+    /// request.
+    ///
+    /// Only the invariant header is warmed: prefilling the long voice-polish instruction on CPU
+    /// would cost ~20 s on first worker startup, which is worse than lazily caching each request's
+    /// full prompt on first use.
+    pub fn warmup_voice_polish_prefix(&self) {
+        let probe = build_qwen3_chatml_prompt("", "", &[]);
+        let user_header = "<|im_start|>user\n";
+        let Some(pos) = probe.find(user_header) else {
+            return;
+        };
+        let prefix_only = &probe[..pos + user_header.len()];
+        let prompt_ids = self.tokenizer.encode_chatml(prefix_only);
+        if prompt_ids.is_empty() {
+            return;
+        }
+        let Ok(ids) = token_ids_to_u32(&prompt_ids) else {
+            return;
+        };
+        let mut generator = self.generator.borrow_mut();
+        let _ = generator.prefill_reusing_prefix(&ids);
+    }
 
     /// Runs the unified voice polish contract (`POLISH:` / `REPLACE:` / `CANCEL`) on CPU.
     ///
@@ -961,7 +983,7 @@ impl Qwen3RewriteModel {
         let ids = token_ids_to_u32(prompt_ids)?;
         self.generator
             .borrow_mut()
-            .prefill(&ids)
+            .prefill_reusing_prefix(&ids)
             .map_err(|e| RewriteError::Compute(e.to_string()))
     }
 

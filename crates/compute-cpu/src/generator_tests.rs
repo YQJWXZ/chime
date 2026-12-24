@@ -195,6 +195,58 @@ fn prefill_returns_finite_logits_and_is_reproducible() {
 }
 
 #[test]
+fn prefix_cache_reuses_common_tokens_and_matches_fresh_prefill() {
+    let dir = tempdir().expect("tempdir");
+    let _ = write_bundle(dir.path());
+    let mut expected = CpuQwen3Generator::load_dir(dir.path()).expect("load expected");
+    let mut cached = CpuQwen3Generator::load_dir(dir.path()).expect("load cached");
+
+    let max_diff = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+
+    let want = expected.prefill(&[0, 1, 2, 3, 4, 5]).expect("prefill full");
+    cached
+        .prefill_reusing_prefix(&[0, 1, 2])
+        .expect("warm prefix");
+    assert_eq!(cached.cached_prefix_tokens(), 3);
+    let got = cached
+        .prefill_reusing_prefix(&[0, 1, 2, 3, 4, 5])
+        .expect("prefill suffix");
+    assert_eq!(cached.cached_tokens(), 6);
+    assert_eq!(cached.cached_prefix_tokens(), 6);
+    assert!(
+        max_diff(&want, &got) < 1e-5,
+        "cached prompt diverged: {}",
+        max_diff(&want, &got)
+    );
+
+    // Diverging prompt: only the shared [0, 1] prefix is reused.
+    expected.reset_cache();
+    let want = expected.prefill(&[0, 1, 4, 3]).expect("prefill diverged");
+    let got = cached
+        .prefill_reusing_prefix(&[0, 1, 4, 3])
+        .expect("prefill diverged cached");
+    assert_eq!(cached.cached_tokens(), 4);
+    assert_eq!(cached.cached_prefix_tokens(), 4);
+    assert!(max_diff(&want, &got) < 1e-5);
+
+    // Repeating the exact same prompt still evaluates the final token and matches.
+    let repeated = cached
+        .prefill_reusing_prefix(&[0, 1, 4, 3])
+        .expect("prefill repeated");
+    assert_eq!(cached.cached_tokens(), 4);
+    assert!(max_diff(&want, &repeated) < 1e-5);
+
+    cached.reset_cache();
+    assert_eq!(cached.cached_tokens(), 0);
+    assert_eq!(cached.cached_prefix_tokens(), 0);
+}
+
+#[test]
 fn incremental_forward_matches_prefill() {
     let dir = tempdir().expect("tempdir");
     let _ = write_bundle(dir.path());

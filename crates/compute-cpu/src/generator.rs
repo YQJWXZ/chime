@@ -222,6 +222,10 @@ pub struct CpuQwen3Generator {
     keys: Vec<Vec<f32>>,
     values: Vec<Vec<f32>>,
     position: usize,
+    /// Token IDs whose post-prefill KV state is saved in `prefix_keys` / `prefix_values`.
+    prefix_tokens: Vec<u32>,
+    prefix_keys: Vec<Vec<f32>>,
+    prefix_values: Vec<Vec<f32>>,
 }
 
 impl CpuQwen3Generator {
@@ -287,7 +291,8 @@ impl CpuQwen3Generator {
         &self.config
     }
 
-    /// Clears the incremental key/value cache and resets the decode position.
+    /// Clears the incremental key/value cache, the saved prefix cache, and resets the decode
+    /// position.
     pub fn reset_cache(&mut self) {
         for keys in &mut self.keys {
             keys.clear();
@@ -295,7 +300,38 @@ impl CpuQwen3Generator {
         for values in &mut self.values {
             values.clear();
         }
+        for keys in &mut self.prefix_keys {
+            keys.clear();
+        }
+        for values in &mut self.prefix_values {
+            values.clear();
+        }
+        self.prefix_tokens.clear();
         self.position = 0;
+    }
+
+    /// Clears all KV caches and releases their backing buffers (for idle/trim requests).
+    pub fn release_cache(&mut self) {
+        self.reset_cache();
+        for keys in &mut self.keys {
+            keys.shrink_to_fit();
+        }
+        for values in &mut self.values {
+            values.shrink_to_fit();
+        }
+        for keys in &mut self.prefix_keys {
+            keys.shrink_to_fit();
+        }
+        for values in &mut self.prefix_values {
+            values.shrink_to_fit();
+        }
+        self.prefix_tokens.shrink_to_fit();
+    }
+
+    /// Returns the number of prompt tokens currently saved in the reusable prefix KV cache.
+    #[must_use]
+    pub const fn cached_prefix_tokens(&self) -> usize {
+        self.prefix_tokens.len()
     }
 
     /// Returns the number of token positions currently held in the key/value cache.
@@ -680,6 +716,62 @@ impl CpuQwen3Generator {
         Ok(self.logits_from_hidden(&hidden))
     }
 
+    /// Prefills `prompt_tokens` while reusing the longest KV-cached prefix from the previous
+    /// prompt, then saves the new prompt's KV state as the prefix cache for the next call.
+    ///
+    /// The final prompt token is always evaluated so next-token logits are available; all earlier
+    /// matching token positions reuse saved keys/values. This is bit-equivalent to
+    /// [`Self::prefill`] on a fresh cache (up to floating-point associativity across batch
+    /// boundaries) and is intended for resident workers serving prompts with a shared system
+    /// prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError::InvalidInput`] if `prompt_tokens` is empty or has an invalid token.
+    pub fn prefill_reusing_prefix(
+        &mut self,
+        prompt_tokens: &[u32],
+    ) -> Result<Vec<f32>, ComputeError> {
+        if prompt_tokens.is_empty() {
+            return Err(ComputeError::InvalidInput(
+                "prompt_tokens must not be empty".to_owned(),
+            ));
+        }
+        for &token in prompt_tokens {
+            self.validate_token(token)?;
+        }
+        let lcp = self
+            .prefix_tokens
+            .iter()
+            .zip(prompt_tokens)
+            .take_while(|(a, b)| a == b)
+            .count()
+            .min(prompt_tokens.len().saturating_sub(1));
+        for layer in 0..self.layers.len() {
+            self.keys[layer].clear();
+            self.keys[layer].extend_from_slice(&self.prefix_keys[layer][..lcp * self.kv_dim]);
+            self.values[layer].clear();
+            self.values[layer].extend_from_slice(&self.prefix_values[layer][..lcp * self.kv_dim]);
+        }
+        self.position = lcp;
+        let hidden = self.forward_tokens_hidden(&prompt_tokens[lcp..])?;
+        let logits = self.logits_from_hidden(&hidden);
+        if self.prefix_tokens != prompt_tokens {
+            self.prefix_tokens.clear();
+            self.prefix_tokens.extend_from_slice(prompt_tokens);
+            let used = prompt_tokens.len() * self.kv_dim;
+            for (layer, prefix) in self.prefix_keys.iter_mut().enumerate() {
+                prefix.clear();
+                prefix.extend_from_slice(&self.keys[layer][..used]);
+            }
+            for (layer, prefix) in self.prefix_values.iter_mut().enumerate() {
+                prefix.clear();
+                prefix.extend_from_slice(&self.values[layer][..used]);
+            }
+        }
+        Ok(logits)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn attention_step(
         &self,
@@ -847,6 +939,9 @@ impl CpuQwen3Generator {
             keys: (0..n_layers).map(|_| Vec::new()).collect(),
             values: (0..n_layers).map(|_| Vec::new()).collect(),
             position: 0,
+            prefix_tokens: Vec::new(),
+            prefix_keys: (0..n_layers).map(|_| Vec::new()).collect(),
+            prefix_values: (0..n_layers).map(|_| Vec::new()).collect(),
         })
     }
 }

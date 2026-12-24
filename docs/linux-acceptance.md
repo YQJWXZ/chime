@@ -156,6 +156,27 @@ rewrite `11.20–13.30 s` across runs) and IBus **14/14 checks passed**. Results
 greedy/sampling-dependent where noted; this optimization improves latency without changing the
 portable CPU capability boundary (final-only voice output, no in-app model downloader).
 
+### CPU rewrite prefix KV cache (2026-12-24)
+
+`CpuQwen3Generator` and the CPU rewrite model now reuse the longest matching prompt KV prefix
+across resident-worker requests (`prefill_reusing_prefix`, used by streaming rewrite, greedy
+repair/polish, and the selection-intent gate) and save the new prompt's KV state afterward.
+`warmup_voice_polish_prefix` pre-warms only the small, prompt-invariant ChatML header
+(`<|im_start|>system ... <|im_start|>user`); pre-warming the long voice-polish instruction on CPU
+was deliberately avoided because it added ~20 s to worker startup.
+
+Resident `chime-rewrite-worker` measurements on the reference Ryzen 7 4800H (same instruction,
+three sequential rewrites; first request includes the one-time header warmup after `Ready`):
+
+| Resident worker metric | Before prefix cache | With prefix cache |
+| --- | --- | --- |
+| Rewrite request total | ~4.8–5.7 s | 2.3–2.9 s (first request 3.4 s generation + ~2.6 s warmup) |
+| TTFT | ~3.4–4.0 s | 0.8–1.2 s after the first request (first request 2.0 s) |
+
+A fresh real-model Fcitx5 acceptance run after this change passed **17/17** (dictation `1.41 s`
+cold / `1.34 s` warm, cold rewrite E2E `13.60 s`, which still includes worker load and first
+prefix warmup). Unit tests verify cached prefixes match fresh full prefill within `1e-5`.
+
 ## Packaging and installed-package validation (2026-12-24)
 
 The `.deb` packages were built and tested in a clean `ubuntu:24.04` container (the package
@@ -200,10 +221,12 @@ sudo apt-get install -y ./dist/packages/chime-fcitx5_*.deb ./dist/packages/chime
 ## Findings and follow-ups
 
 1. **CPU voice/rewrite latency is materially reduced, but remains heavier than Apple Silicon MLX.**
-   - On the reference Ryzen 7 4800H, dictation is now ~1.5 s and selected-text rewrite ~11–13 s
-     end to end; further gains would need faster batched GEMM/weight layouts (or escalating to an
-     external optimized kernel backend), and/or smaller/quantized rewrite models. Low-core-count
-     hosts without AVX2/FMA fall back to portable scalar kernels and will be slower.
+   - On the reference Ryzen 7 4800H, dictation is now ~1.5 s, resident-worker rewrite generation
+     is ~2.3–2.9 s per request with prefix KV reuse, and cold rewrite E2E is ~11–14 s (dominated by
+     model load and first prefix prefill). Further gains would need faster batched GEMM/weight
+     layouts (or escalating to an external optimized kernel backend), and/or smaller/quantized
+     rewrite models. Low-core-count hosts without AVX2/FMA fall back to portable scalar kernels and
+     will be slower.
 
 2. **Installed-package automation is covered; physical Wayland desktop and real-microphone
    checks remain manual.**
