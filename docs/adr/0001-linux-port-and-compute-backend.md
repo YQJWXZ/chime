@@ -1,6 +1,6 @@
 # ADR-0001: Linux Support Plan and Cross-Platform Compute Strategy
 
-- **Status**: Proposed
+- **Status**: Accepted (implemented; physical-desktop verification remains manual)
 - **Date**: 2026-12-23
 - **Deciders**: Chime maintainers
 - **Supersedes**: None
@@ -354,12 +354,17 @@ refactor(compute): introduce model-level compute backend trait and CPU reference
 - [x] Real-model headless acceptance on the full dictionary and real rerank/voice/rewrite packs:
   Fcitx5 17/17 and IBus 14/14 checks pass (`docs/linux-acceptance.md`, `linux/acceptance/`),
   including async reranker UI refresh, cold/warm dictation, selected-text rewrite, and Escape
-  cancellation. Measured latencies on a Ryzen 7 4800H are a current usability blocker (~12 s for a
-  2 s utterance; ~65–86 s for rewrite) and remain a parity/performance follow-up.
-- [ ] Interactive desktop validation with a newly installed package, real microphone, and focused
-  GTK/Qt/Electron/terminal apps on Wayland and X11 (manual checklist in `docs/linux-acceptance.md`).
+  cancellation. After the portable CPU optimization and rewrite prefix KV cache, measured
+  latencies on a Ryzen 7 4800H are ~1.4–1.7 s for a 2 s utterance and ~2.3–2.9 s per resident
+  rewrite request (cold rewrite E2E ~11–21 s, dominated by model load); see
+  `docs/linux-acceptance.md`.
+- [x] Clean Ubuntu 24.04 package build/co-install, installed-package fake and real-model suites,
+  and a real GTK3 X11 smoke test (Fcitx5 Pinyin/dictation/rewrite, IBus Pinyin) are verified; see
+  `docs/linux-acceptance.md`.
+- [ ] Physical-desktop validation with real microphone and focused Qt/Electron/terminal apps on
+  Wayland and X11 (manual checklist in `docs/linux-acceptance.md`).
 - [ ] CPU/streaming voice parity follow-ups (streaming preview cache, `BI-12L` rescuer, neural
-  Pass-2 delivery), real-model latency optimization, and real-model desktop validation.
+  Pass-2 delivery); CPU rewrite/voice latency optimization and prefix KV reuse are in place.
 - Gate behind feature flags; disable cleanly on unsupported platforms.
 - Evaluate using existing `benchmarks/` and `chime replay-gate` where portable.
 

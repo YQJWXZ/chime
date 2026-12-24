@@ -196,6 +196,13 @@ capture tool, and empty-microphone errors now include reinstall/environment/inpu
 `docs/linux-fcitx5.md` and `docs/linux-ibus.md` troubleshooting sections document the same
 checks.
 
+### Fcitx5 5.1.7 aux-up toast runtime verification (2026-12-24)
+
+Verified in the clean Ubuntu 24.04 container against the installed Fcitx5 5.1.7 addon and the
+real Fcitx5 5.1.7 daemon over the portal InputContext D-Bus API: typing `Teh` + Space in inline
+English mode produced the aux-up text `Teh → The` with an empty preedit, and the aux-up row
+cleared after the 1.6 s auto-hide timer (`aux after space: 'Teh → The'`, `aux after hide: ''`).
+
 ## Packaging and installed-package validation (2026-12-24)
 
 The `.deb` packages were built and tested in a clean `ubuntu:24.04` container (the package
@@ -237,6 +244,20 @@ sudo apt-get install -y ./dist/packages/chime-fcitx5_*.deb ./dist/packages/chime
   the installed addon/engine; a third job co-installs both packages). The same commands were
   replicated manually in the Ubuntu 24.04 container above.
 
+### Re-validation after KV prefix cache and feedback changes (2026-12-24)
+
+After the prefix KV cache (`6cbc8d2`), Fcitx5 pre-5.1.11 aux toast (`e83a280`), actionable failure
+messages (`93bedef`), and fake fixture fix (`ad25a1c`), both `.deb` packages were rebuilt and
+reinstalled together in the Ubuntu 24.04 container. Re-run on the installed packages:
+
+- Fake-worker suites: Fcitx5 **35/35**, IBus **41/41**.
+- Real-model suites: Fcitx5 **17/17** (dictation `1.72 s` cold / `1.74 s` warm, rewrite
+  `21.21 s` under container load), IBus **14/14** (dictation `1.66 s` cold / `1.57 s` warm,
+  rewrite `20.05 s` under container load).
+- Real GTK3 window smoke: Fcitx5 Pinyin `你好`, and Fcitx5 dictation `今天下午三点开会。` plus
+  rewrite `这个方案我暂时认为不够成熟，建议我们进行更深入的评估和调整。`; IBus Pinyin `你好`.
+- Fcitx5 5.1.7 aux-up toast runtime check passed (see above).
+
 ## Findings and follow-ups
 
 1. **CPU voice/rewrite latency is materially reduced, but remains heavier than Apple Silicon MLX.**
@@ -270,6 +291,7 @@ sudo apt-get install -y ./dist/packages/chime-fcitx5_*.deb ./dist/packages/chime
       41/41 + 14/14).
 - [x] Real GTK3 entry smoke test under X11 (Xvfb): Fcitx5 Pinyin, dictation, and rewrite; IBus
       Pinyin.
+- [x] Fcitx5 5.1.7 aux-up autocorrect toast displays and auto-hides in a real Fcitx5 daemon.
 - [ ] Install on a physical desktop, restart Fcitx5/IBus, confirm Chime selected.
 - [ ] Confirm real `core.imedict` candidate quality and paging in a focused app on Wayland.
 - [ ] Reranker enabled: candidate ordering changes asynchronously for a longer input.
