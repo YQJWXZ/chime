@@ -265,6 +265,9 @@ void drainVoiceEvents(ChimeIbusEngine *self) {
         case chime::VoiceHostEventKind::Status:
             showVoiceStatus(self, event.text);
             break;
+        case chime::VoiceHostEventKind::Preview:
+            showVoiceStatus(self, event.text);
+            break;
         case chime::VoiceHostEventKind::Commit:
             clearVoiceStatus(self);
             if (state.has_focus && !event.text.empty()) {

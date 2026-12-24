@@ -105,7 +105,15 @@ def run_fcitx5() -> int:
         select_audio("CHIME_REAL_DICTATE_PCM")
         ctx.clear()
         ctx.key(f.KEY_CONTROL_R, f.STATE_CTRL, False)
-        ctx.pump(2400)
+        saw_preview = False
+        for _ in range(40):
+            ctx.pump(100)
+            for ui in ctx.signals("UpdateClientSideUI"):
+                if "今天" in f.preedit_text(ui) or "今天" in f.aux_text(ui):
+                    saw_preview = True
+                    break
+            if saw_preview:
+                break
         ctx.key(f.KEY_CONTROL_R, 0, True)
         started = time.monotonic()
         committed = f.wait_until(lambda: bool(ctx.signals("CommitString")), timeout=120.0)
@@ -113,7 +121,8 @@ def run_fcitx5() -> int:
         text = ctx.signals("CommitString")[-1][0] if committed else ""
         print(f"INFO: real dictation warm elapsed={elapsed:.2f}s text={text!r}")
         f.check(committed and "今天下午三点开会" in text, "warm real dictation commits transcript")
-        checks += 1
+        f.check(saw_preview, "warm real dictation showed a live streaming preview while recording")
+        checks += 2
 
         # 4. Selected-text rewrite: real ASR instruction -> real Qwen3-1.7B + LoRA worker.
         draft = "这个方案我觉得不太行，帮我改得更正式一点。"
@@ -210,7 +219,15 @@ def run_ibus() -> int:
         select_audio("CHIME_REAL_DICTATE_PCM")
         client.clear()
         client.key(ib.KEY_CONTROL_R, ib.STATE_CTRL)
-        ib.pump(2400)
+        saw_preview = False
+        for _ in range(40):
+            ib.pump(100)
+            for text, _cursor, visible in client.sigs("preedit"):
+                if visible and "今天" in text:
+                    saw_preview = True
+                    break
+            if saw_preview:
+                break
         client.key(ib.KEY_CONTROL_R, ib.STATE_RELEASE)
         started = time.monotonic()
         committed = ib.wait_until(lambda: bool(client.sigs("commit")), timeout=120.0)
@@ -218,7 +235,8 @@ def run_ibus() -> int:
         text = client.sigs("commit")[-1][0] if committed else ""
         print(f"INFO: real IBus dictation warm elapsed={elapsed:.2f}s text={text!r}")
         ib.check(committed and "今天下午三点开会" in text, "warm real IBus dictation commits")
-        checks += 1
+        ib.check(saw_preview, "warm real IBus dictation showed a live streaming preview while recording")
+        checks += 2
 
         draft = "这个方案我觉得不太行，帮我改得更正式一点。"
         set_primary_selection(draft)

@@ -25,6 +25,8 @@ enum class VoicePhysicalKey {
 enum class VoiceHostEventKind {
     /// Transient status line (recording/finishing/rewriting); show in preedit/auxiliary text.
     Status,
+    /// Incremental live transcript while recording (portable CPU streaming preview).
+    Preview,
     /// Final text ready to insert/replace the active selection.
     Commit,
     /// Fatal or recoverable error message; show as a toast without inserting text.

@@ -505,6 +505,23 @@ impl CpuQwen3Asr {
         mel: &[f32],
         feat_len: usize,
     ) -> Result<(Vec<f32>, usize), ComputeError> {
+        self.encode_audio_cancellable(mel, feat_len, &|| false)?
+            .ok_or_else(|| ComputeError::InvalidInput("encode cancelled unexpectedly".to_owned()))
+    }
+
+    /// Encodes log-mel frames like [`Self::encode_audio`], returning `Ok(None)` as soon as
+    /// `cancel` reports `true` (checked between CNN chunks and audio-transformer layers).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError::InvalidInput`] when the mel buffer is empty, too small, or `cancel`
+    /// returned an error-shaped cancellation without a real cancellation handle.
+    pub fn encode_audio_cancellable(
+        &self,
+        mel: &[f32],
+        feat_len: usize,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<(Vec<f32>, usize)>, ComputeError> {
         if feat_len == 0 {
             return Err(ComputeError::InvalidInput(
                 "empty mel spectrogram".to_owned(),
@@ -526,6 +543,9 @@ impl CpuQwen3Asr {
         let d_model = self.cfg.audio.d_model;
         let mut cnn_feats = Vec::new();
         for chunk_idx in 0..num_chunks {
+            if cancel() {
+                return Ok(None);
+            }
             let t0 = chunk_idx * chunk_size;
             let clen = chunk_size.min(feat_len - t0);
             let chunk = self.run_cnn_chunk(mel, feat_len, t0, clen, w_in);
@@ -533,8 +553,11 @@ impl CpuQwen3Asr {
             cnn_feats.extend_from_slice(&chunk[..valid * d_model]);
         }
         let seq_len = cnn_feats.len() / d_model;
-        let feats = self.run_audio_transformer(&cnn_feats, seq_len);
-        Ok((feats, seq_len))
+        let Some(feats) = self.run_audio_transformer_cancellable(&cnn_feats, seq_len, cancel)
+        else {
+            return Ok(None);
+        };
+        Ok(Some((feats, seq_len)))
     }
 
     /// Runs greedy decoding over `prefix_ids + audio frames + suffix_ids` and returns generated
@@ -582,8 +605,42 @@ impl CpuQwen3Asr {
         suffix_ids: &[u32],
         max_tokens: usize,
         eos_ids: &[i32],
-        mut bias: Option<&mut dyn GreedyDecodeBias>,
+        bias: Option<&mut dyn GreedyDecodeBias>,
     ) -> Result<Vec<u32>, ComputeError> {
+        self.transcribe_greedy_with_bias_cancellable(
+            prefix_ids,
+            audio_feats,
+            audio_len,
+            suffix_ids,
+            max_tokens,
+            eos_ids,
+            bias,
+            &|| false,
+        )?
+        .ok_or_else(|| ComputeError::InvalidInput("decode cancelled unexpectedly".to_owned()))
+    }
+
+    /// Cancellable greedy decoding with an optional per-token logit bias callback.
+    ///
+    /// Returns `Ok(None)` when `cancel` becomes `true` between prompt chunks, audio chunks, or
+    /// generated tokens; this lets streaming previews abort promptly on key-up without waiting
+    /// for a full CPU decode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComputeError::InvalidInput`] if the prompt is empty or dimensions mismatch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transcribe_greedy_with_bias_cancellable(
+        &mut self,
+        prefix_ids: &[u32],
+        audio_feats: &[f32],
+        audio_len: usize,
+        suffix_ids: &[u32],
+        max_tokens: usize,
+        eos_ids: &[i32],
+        mut bias: Option<&mut dyn GreedyDecodeBias>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<Vec<u32>>, ComputeError> {
         let hidden = self.cfg.text.hidden_size;
         let expected = audio_len
             .checked_mul(hidden)
@@ -601,6 +658,9 @@ impl CpuQwen3Asr {
         }
         self.decoder.reset_cache();
         let mut last_hidden: Option<Vec<f32>> = None;
+        if cancel() {
+            return Ok(None);
+        }
         if !prefix_ids.is_empty() {
             last_hidden = Some(self.decoder.forward_tokens_hidden(prefix_ids)?);
         }
@@ -608,11 +668,17 @@ impl CpuQwen3Asr {
             const AUDIO_CHUNK_FRAMES: usize = 16;
             let audio = &audio_feats[..audio_len * hidden];
             for chunk in audio.chunks(AUDIO_CHUNK_FRAMES * hidden) {
+                if cancel() {
+                    return Ok(None);
+                }
                 let batch = chunk.len() / hidden;
                 last_hidden = Some(self.decoder.forward_hidden_batch(chunk, batch)?);
             }
         }
         if !suffix_ids.is_empty() {
+            if cancel() {
+                return Ok(None);
+            }
             last_hidden = Some(self.decoder.forward_tokens_hidden(suffix_ids)?);
         }
         let Some(last_hidden) = last_hidden else {
@@ -623,6 +689,9 @@ impl CpuQwen3Asr {
         let mut logits = self.decoder.logits_from_hidden(&last_hidden);
         let mut out = Vec::new();
         for _ in 0..max_tokens {
+            if cancel() {
+                return Ok(None);
+            }
             if let Some(cb) = bias.as_deref_mut() {
                 cb.apply(&mut logits);
             }
@@ -642,7 +711,7 @@ impl CpuQwen3Asr {
             }
             logits = self.decoder.forward_token(token)?;
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// Runs greedy decoding for a text-only prompt (for example Pass-2 `mode: deliver`).
@@ -706,7 +775,12 @@ impl CpuQwen3Asr {
     }
 
     #[allow(clippy::many_single_char_names)]
-    fn run_audio_transformer(&self, cnn_feats: &[f32], seq_len: usize) -> Vec<f32> {
+    fn run_audio_transformer_cancellable(
+        &self,
+        cnn_feats: &[f32],
+        seq_len: usize,
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<Vec<f32>> {
         let a = &self.cfg.audio;
         let d_model = a.d_model;
         let out_dim = a.output_dim;
@@ -720,9 +794,15 @@ impl CpuQwen3Asr {
         let mut all_out = Vec::with_capacity(seq_len * out_dim);
         let mut frame_off = 0usize;
         while frame_off < seq_len {
+            if cancel() {
+                return None;
+            }
             let s = (seq_len - frame_off).min(max_block);
             let mut h = cnn_feats[frame_off * d_model..(frame_off + s) * d_model].to_vec();
             for layer in &self.audio.layers {
+                if cancel() {
+                    return None;
+                }
                 let mut normed = vec![0.0f32; s * d_model];
                 for m in 0..s {
                     let norm = layer_norm(
@@ -782,7 +862,7 @@ impl CpuQwen3Asr {
             }
             frame_off += s;
         }
-        all_out
+        Some(all_out)
     }
 }
 

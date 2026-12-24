@@ -741,6 +741,11 @@ void ChimeAddon::drainVoiceEvents() {
                 showVoiceStatus(voice_ic_, event.text);
             }
             break;
+        case chime::VoiceHostEventKind::Preview:
+            if (voice_ic_ && !event.text.empty()) {
+                showVoiceStatus(voice_ic_, event.text);
+            }
+            break;
         case chime::VoiceHostEventKind::Commit:
             if (voice_ic_ && !event.text.empty()) {
                 auto *ic = voice_ic_;

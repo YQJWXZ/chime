@@ -154,7 +154,7 @@ variance on this laptop:
 Post-optimization real-model acceptance: Fcitx5 **17/17 checks passed** (dictation `1.42–1.58 s`,
 rewrite `11.20–13.30 s` across runs) and IBus **14/14 checks passed**. Results are still
 greedy/sampling-dependent where noted; this optimization improves latency without changing the
-portable CPU capability boundary (final-only voice output, no in-app model downloader).
+portable CPU capability boundary (no in-app model downloader).
 
 ### CPU rewrite prefix KV cache (2026-12-24)
 
@@ -274,6 +274,23 @@ Built `packaging/aur/PKGBUILD` as an unprivileged `builder` user in a clean
   `/usr/share/fcitx5/inputmethod/chime.conf`; `ldd` shows no missing libraries.
 - Installed-package headless Fcitx5 E2E in the Arch container: **35/35 checks passed**.
 
+## Live streaming voice preview validation (2026-12-24)
+
+Portable CPU voice now emits `WorkerMsg::Partial` previews while recording: the worker runs a
+cooperative-cancellable preview thread over the growing PCM window (`PreviewCancel` generation
+token), and the Linux voice host streams captured PCM incrementally and maps preview text to the
+preedit (Fcitx5 `Preview` event -> `showVoiceStatus`; IBus `Preview` event -> `showVoiceStatus`).
+
+- Direct worker protocol check (real 1.99 s voice clip streamed in 0.25 s chunks): `loading` ->
+  `ready` at 1.03 s, `partial: 今天下午。` at 1.85 s before key-up, `final: 今天下午三点开会。`
+  at 3.18 s after `Flush`.
+- Real-model headless acceptance now asserts the live preview during the warm dictation:
+  Fcitx5 **18/18** (dictation `1.96 s` cold / `1.63 s` warm, rewrite `17.19 s`) and IBus
+  **15/15** (dictation `1.41 s` cold / `1.34 s` warm, rewrite `16.25 s`) in the Ubuntu 24.04
+  container on `feat/linux-port`.
+- Headless fake-worker suites remain Fcitx5 35/35 and IBus 41/41; `ibus-test` and `fcitx5-test`
+  bridge unit tests pass.
+
 ## Findings and follow-ups
 
 1. **CPU voice/rewrite latency is materially reduced, but remains heavier than Apple Silicon MLX.**
@@ -296,15 +313,16 @@ Built `packaging/aur/PKGBUILD` as an unprivileged `builder` user in a clean
    no settings GUI or in-app downloader. Rewrite requires the ~956 MB `Qwen3-1.7B-4bit` Hugging
    Face base model plus the 16.6 MB LoRA.
 
-4. **Known CPU voice limitations remain**: final-only output (no streaming `Partial` preview),
-   no `BI-12L` rescuer, no neural Pass-2 delivery.
+4. **Known CPU voice limitations remain**: live streaming `Partial` previews are implemented
+   (background preview thread with cooperative cancellation), but there is no cross-preview
+   acoustic cache, no `BI-12L` rescuer, and no neural Pass-2 delivery.
 
 ## Manual desktop checklist (remaining physical-desktop checks)
 
 - [x] Build both `.deb` packages on Ubuntu 24.04, co-install them, and verify installed files and
       `chime.xml` engine path (clean container).
-- [x] Installed addon/engine fake and real-model headless acceptance (Fcitx5 35/35 + 17/17, IBus
-      41/41 + 14/14).
+- [x] Installed addon/engine fake and real-model headless acceptance (Fcitx5 35/35 + 18/18, IBus
+      41/41 + 15/15).
 - [x] Real GTK3 entry smoke test under X11 (Xvfb): Fcitx5 Pinyin, dictation, and rewrite; IBus
       Pinyin.
 - [x] Fcitx5 5.1.7 aux-up autocorrect toast displays and auto-hides in a real Fcitx5 daemon.

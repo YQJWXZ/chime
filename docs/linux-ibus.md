@@ -213,9 +213,10 @@ Hold Right Ctrl, speak, release: the preedit shows status (`语音录音中…` 
 start, the transcript is used as a rewrite instruction for the selected text; otherwise it is
 inserted directly. Escape, focus loss, a password field, or a sub-300 ms tap commits nothing.
 Worker binaries are installed under `/usr/lib/ibus/chime/` (multiarch equivalent on Debian);
-`CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` override their paths. CPU voice is **final-only**
-(no streaming previews); there is no in-app downloader or settings GUI (use
-`packaging/linux/install-models.sh`). See [`linux-acceptance.md`](linux-acceptance.md) for measured
+`CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` override their paths. CPU voice supports live
+streaming `Partial` previews while recording (`[voice] live_preview = true` by default; no
+cross-preview preview cache, `BI-12L` rescuer, or neural Pass-2 delivery yet). There is no
+in-app downloader or settings GUI (use `packaging/linux/install-models.sh`). See [`linux-acceptance.md`](linux-acceptance.md) for measured
 CPU latency and the real-model acceptance report.
 
 ## Known limitations
@@ -237,9 +238,9 @@ CPU latency and the real-model acceptance report.
   shared voice host; see [Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite).
   Install packs with `packaging/linux/install-models.sh` (or copy them under
   `${XDG_DATA_HOME}/chime/{neural,models/voice,models/rewrite}`); there is no in-app downloader
-  or settings GUI. CPU voice output is **final-only** (no streaming `Partial` preview cache,
-  `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit biasing and
-  deterministic final polish are supported). Selected-text rewrite relies on the primary selection;
+  or settings GUI. CPU voice supports live streaming `Partial` previews
+  (no cross-preview preview cache, `BI-12L` rescuer, or neural Pass-2 delivery yet;
+  decoding-time hotword trie logit biasing and deterministic final polish are supported). Selected-text rewrite relies on the primary selection;
   apps that do not expose one require `CHIME_PRIMARY_SELECTION_CMD`.
 - **CPU voice/rewrite latency (real-model acceptance)**: on a Ryzen 7 4800H release build, a ~2 s
   utterance transcribes in ~1.5 s and selected-text rewrite takes ~11–13 s end to end with the
@@ -327,6 +328,7 @@ This completes the second Linux host planned in
 dictation and primary-selection rewrite through bundled `chime-voice-worker` /
 `chime-rewrite-worker` binaries (Phase 5 frontend integration). Remaining Linux follow-ups are
 community physical-desktop testing (GNOME/Wayland, Qt/Electron apps, real microphone), and
-CPU/streaming voice parity (live preview cache, `BI-12L` rescuer, neural Pass-2 delivery). The
+CPU/streaming voice parity (cross-preview preview cache, `BI-12L` rescuer, neural Pass-2
+delivery). Live streaming `Partial` previews are now implemented for the portable CPU worker. The
 `.deb` packages, installed-package suites, and a real GTK3 X11 smoke test are verified; see
 [`docs/linux-acceptance.md`](linux-acceptance.md).

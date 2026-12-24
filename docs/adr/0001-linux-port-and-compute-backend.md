@@ -344,15 +344,15 @@ refactor(compute): introduce model-level compute backend trait and CPU reference
   and repetition guards for base packs).
 - [x] Linux portable voice worker + FFI protocol path: `worker_cpu.rs` framed `--voice-worker`
   loop, portable `VoiceCoordinator`, `chime_voice_worker_main` / `chime_voice_*` /
-  `chime_voice_inprocess_*` under `voice-cpu`, and the `chime-voice-worker` binary. Final-only
-  output with decoding-time hotword trie logit biasing (no streaming preview cache, `BI-12L`
-  rescuer, or neural Pass-2 delivery).
+  `chime_voice_inprocess_*` under `voice-cpu`, and the `chime-voice-worker` binary. Live
+  streaming `Partial` previews on a cancellable background thread plus decoding-time hotword trie
+  logit biasing (no cross-preview preview cache, `BI-12L` rescuer, or neural Pass-2 delivery).
 - [x] Frontend UI integration for voice dictation and selected-text rewrite via the shared Linux
   voice host in both Fcitx5 and IBus (`chime_voice_host.{hpp,cpp}`), bundled
   `chime-voice-worker` / `chime-rewrite-worker` binaries, configurable `[voice] linux_hotkey`,
   status preedit/toast, primary-selection rewrite, and isolated fake-worker E2E coverage.
 - [x] Real-model headless acceptance on the full dictionary and real rerank/voice/rewrite packs:
-  Fcitx5 17/17 and IBus 14/14 checks pass (`docs/linux-acceptance.md`, `linux/acceptance/`),
+  Fcitx5 18/18 and IBus 15/15 checks pass (`docs/linux-acceptance.md`, `linux/acceptance/`),
   including async reranker UI refresh, cold/warm dictation, selected-text rewrite, and Escape
   cancellation. After the portable CPU optimization and rewrite prefix KV cache, measured
   latencies on a Ryzen 7 4800H are ~1.4–1.7 s for a 2 s utterance and ~2.3–2.9 s per resident
@@ -363,8 +363,9 @@ refactor(compute): introduce model-level compute backend trait and CPU reference
   `docs/linux-acceptance.md`.
 - [ ] Physical-desktop validation with real microphone and focused Qt/Electron/terminal apps on
   Wayland and X11 (manual checklist in `docs/linux-acceptance.md`).
-- [ ] CPU/streaming voice parity follow-ups (streaming preview cache, `BI-12L` rescuer, neural
-  Pass-2 delivery); CPU rewrite/voice latency optimization and prefix KV reuse are in place.
+- [ ] CPU/streaming voice parity follow-ups (cross-preview preview cache, `BI-12L` rescuer,
+  neural Pass-2 delivery); live streaming `Partial` previews, CPU rewrite/voice latency
+  optimization, and prefix KV reuse are in place.
 - Gate behind feature flags; disable cleanly on unsupported platforms.
 - Evaluate using existing `benchmarks/` and `chime replay-gate` where portable.
 

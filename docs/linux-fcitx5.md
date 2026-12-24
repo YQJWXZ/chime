@@ -256,10 +256,13 @@ Behaviour:
 - On Fcitx5 `>= 5.1.9` the worker wakes the UI through `EventDispatcher`; older builds
   (Ubuntu 24.04 ships 5.1.7) poll the main loop every 25 ms only while rerank or voice work is
   active, so the same paths work without upgrading system Fcitx5.
-- On Linux the CPU voice backend is **final-only**: audio is captured to a temporary file and
-  transcribed after release, so live streaming previews (`live_preview`) are not shown. Worker
-  binaries are installed under `/usr/lib/fcitx5/chime/` (Arch) or the multiarch equivalent; set
-  `CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` to override their paths.
+- On Linux the CPU voice backend supports live streaming previews while recording (enabled by
+  default via `[voice] live_preview = true`, matching macOS). Audio is captured incrementally to
+  a temporary file and streamed to the worker; a background preview thread decodes the growing
+  window and emits `Partial` updates, cooperatively cancelled on release so key-up finalization
+  is not blocked. Previews are shown in the preedit; the final transcript is committed on
+  release. Worker binaries are installed under `/usr/lib/fcitx5/chime/` (Arch) or the multiarch
+  equivalent; set `CHIME_VOICE_WORKER` / `CHIME_REWRITE_WORKER` to override their paths.
 
 ### Shift-tap vs Fcitx trigger keys (important)
 
@@ -318,9 +321,10 @@ file, and `packaging/linux/README.md` documents the same setup.
   `chime-voice-worker` / `chime-rewrite-worker` binaries. Install the rerank, voice, and rewrite
   packs with `packaging/linux/install-models.sh` (or copy them under
   `${XDG_DATA_HOME:-~/.local/share}/chime/{neural,models/voice,models/rewrite}`); there is no
-  in-app downloader or settings GUI. CPU voice output is **final-only** (no streaming `Partial`
-  preview cache, `BI-12L` rescuer, or neural Pass-2 delivery; decoding-time hotword trie logit
-  biasing and the shared deterministic final polish pipeline are supported). Selected-text
+  in-app downloader or settings GUI. CPU voice supports live streaming `Partial` previews
+  (no cross-preview acoustic preview cache, `BI-12L` rescuer, or neural Pass-2 delivery yet;
+  decoding-time hotword trie logit biasing and the shared deterministic final polish pipeline
+  are supported). Selected-text
   rewrite relies on the X11/Wayland primary selection; apps that do not expose a selection there
   require `CHIME_PRIMARY_SELECTION_CMD`. Voice wake delivery uses `EventDispatcher` on Fcitx5
   `>= 5.1.9` and the same 25 ms main-loop polling fallback on older builds.
@@ -329,7 +333,7 @@ file, and `packaging/linux/README.md` documents the same setup.
   takes ~11–13 s end to end (see [`docs/linux-acceptance.md`](linux-acceptance.md)). Runtime uses
   AVX2/FMA kernels when available with a portable scalar fallback, rayon row parallelism, chunked
   batched prefill, and batched audio/decoder frames; a 128-token rewrite prefill is ~3.2 s
-  (`bench_generate`). Real-model headless acceptance passes 17 checks on Fcitx5 and 14 on IBus.
+  (`bench_generate`). Real-model headless acceptance passes 18 checks on Fcitx5 and 15 on IBus.
 - **No custom Chime candidate window**: Fcitx5's own UI renders preedit and candidates. The 5×5
   grid toggle is approximated with Fcitx's paging: an expanded grid returns up to 25 candidates
   shown as five 5-candidate pages (one row per page, labels `1`–`5`); clicking maps to the exact
@@ -446,6 +450,7 @@ Remaining follow-up work:
   microphone (clean Ubuntu 24.04 `.deb` build/co-install, installed-package fake and real-model
   suites, and a real GTK3 X11 smoke test are verified; see
   [`docs/linux-acceptance.md`](linux-acceptance.md)).
-- CPU/streaming voice parity follow-ups (live preview cache, `BI-12L` rescuer, neural Pass-2
-  delivery); the voice/rewrite frontend integration, portable CPU workers, and optimized AVX2 /
-  rayon CPU backend are now available.
+- CPU/streaming voice parity follow-ups (cross-preview acoustic preview cache, `BI-12L`
+  rescuer, neural Pass-2 delivery); live streaming `Partial` previews, the voice/rewrite
+  frontend integration, portable CPU workers, and optimized AVX2 / rayon CPU backend are now
+  available.

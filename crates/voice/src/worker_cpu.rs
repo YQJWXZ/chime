@@ -1,17 +1,21 @@
 //! Portable CPU `Chime --voice-worker` subprocess loop.
 //!
 //! Speaks the exact same binary framed stdin/stdout protocol as the Apple Metal worker
-//! ([`crate::protocol`]) but drives [`Qwen3AsrEngine`] on the portable CPU backend. Previews are
-//! intentionally final-only: CPU greedy decoding cannot be pre-empted mid-frame by `Flush`, so
-//! emitting synchronous `Partial` previews would delay key-up finalization instead of helping.
-//! `HostMsg::Init.live_preview` is therefore accepted and ignored on this backend. Hotword trie
-//! logit biasing and deterministic delivery polish are supported; neural Pass-2 and LM rescue are
-//! not wired into the portable worker yet.
+//! ([`crate::protocol`]) but drives [`Qwen3AsrEngine`] on the portable CPU backend. Streaming
+//! previews (`HostMsg::Init.live_preview`) run on a background thread so slow CPU greedy decoding
+//! never blocks key-up `Flush` finalization: each preview is cooperatively cancelled through a
+//! shared generation token (`PreviewCancel`), and only one preview is in flight at a time. Hotword
+//! trie logit biasing and deterministic delivery polish are supported; neural Pass-2 and LM rescue
+//! are not wired into the portable worker yet.
 
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -20,7 +24,7 @@ use crate::{
     SAMPLE_RATE, VoiceError, VoiceOutputStyle,
     hotword_trie::HotwordTrieConfig,
     mel::has_speech_energy,
-    model::Qwen3AsrEngine,
+    model::{PreviewCancel, Qwen3AsrEngine, StreamCache},
     protocol::{
         HostMsg, InboundHostFrame, VoiceDebugTrace, WorkerMsg, read_host_frame, write_json_frame,
     },
@@ -31,16 +35,44 @@ pub const DEFAULT_IDLE_EXIT_SECS: u64 = 120;
 
 const MAX_FINAL_TOKENS: usize = 384;
 const FINAL_TAIL_PAD_SAMPLES: usize = SAMPLE_RATE / 5;
-const ACTIVE_RECV_POLL: Duration = Duration::from_secs(30);
+const ACTIVE_RECV_POLL: Duration = Duration::from_millis(50);
+/// Minimum captured audio before the first CPU live preview fires (CPU decode is slower than real
+/// time, so tiny windows would only waste compute without producing a usable draft).
+const PREVIEW_MIN_SAMPLES: usize = SAMPLE_RATE;
+/// Minimum newly captured audio between consecutive CPU previews.
+const PREVIEW_STEP_SAMPLES: usize = SAMPLE_RATE;
+/// Minimum wall-clock spacing between preview dispatches (keeps CPU contention bounded while
+/// preserving prompt cancellation when the user releases the hotkey).
+const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 struct ActiveUtterance {
     session_id: u64,
     system_prompt: String,
     hotword_terms: Vec<String>,
     output_style: VoiceOutputStyle,
+    live_preview: bool,
     max_samples: usize,
     pcm: Vec<f32>,
     total_samples: usize,
+    last_preview_samples: usize,
+    next_preview_not_before: Instant,
+    last_emitted: String,
+}
+
+/// Background CPU preview job submitted to the preview thread.
+struct PreviewJob {
+    session_id: u64,
+    generation: u64,
+    pcm: Vec<f32>,
+    system_prompt: String,
+    hotword_terms: Vec<String>,
+    max_tokens: usize,
+}
+
+struct PreviewOutcome {
+    session_id: u64,
+    generation: u64,
+    result: Result<Option<String>, VoiceError>,
 }
 
 fn split_hotword_terms(text: &str, terms: &mut Vec<String>) {
@@ -99,6 +131,7 @@ impl ActiveUtterance {
     fn new(
         session_id: u64,
         system_prompt: &str,
+        live_preview: bool,
         output_style: VoiceOutputStyle,
         max_record_secs: u64,
     ) -> Self {
@@ -108,10 +141,27 @@ impl ActiveUtterance {
             system_prompt: system_prompt.to_owned(),
             hotword_terms: extract_hotword_terms(system_prompt),
             output_style,
+            live_preview,
             max_samples: max_secs.saturating_mul(SAMPLE_RATE),
             pcm: Vec::new(),
             total_samples: 0,
+            last_preview_samples: 0,
+            next_preview_not_before: Instant::now(),
+            last_emitted: String::new(),
         }
+    }
+
+    fn ready_for_preview(&self, now: Instant) -> bool {
+        if !self.live_preview || now < self.next_preview_not_before {
+            return false;
+        }
+        let min_samples = if self.last_preview_samples == 0 {
+            PREVIEW_MIN_SAMPLES
+        } else {
+            self.last_preview_samples
+                .saturating_add(PREVIEW_STEP_SAMPLES)
+        };
+        self.pcm.len() >= min_samples && has_speech_energy(&self.pcm)
     }
 
     fn push_pcm(&mut self, samples: &[f32]) {
@@ -133,6 +183,79 @@ pub fn deliver_single_utterance(
     style: VoiceOutputStyle,
 ) -> String {
     crate::polish_voice_transcript(raw_draft.trim(), style, true)
+}
+
+fn spawn_preview_thread(
+    engine: Arc<Qwen3AsrEngine>,
+    control_gen: Arc<AtomicU64>,
+) -> (mpsc::Sender<PreviewJob>, mpsc::Receiver<PreviewOutcome>) {
+    let (job_tx, job_rx) = mpsc::channel::<PreviewJob>();
+    let (out_tx, out_rx) = mpsc::channel::<PreviewOutcome>();
+    let _ = thread::Builder::new()
+        .name("chime-voice-cpu-preview".into())
+        .spawn(move || {
+            let mut cache = StreamCache::default();
+            while let Ok(job) = job_rx.recv() {
+                let cancel = PreviewCancel::new(&control_gen, job.generation);
+                let result = engine.transcribe_streaming_with_hotwords(
+                    &job.pcm,
+                    &job.system_prompt,
+                    &job.hotword_terms,
+                    job.max_tokens,
+                    &mut cache,
+                    false,
+                    Some(cancel),
+                );
+                if out_tx
+                    .send(PreviewOutcome {
+                        session_id: job.session_id,
+                        generation: job.generation,
+                        result,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    (job_tx, out_rx)
+}
+
+fn maybe_dispatch_preview(
+    active: &mut Option<ActiveUtterance>,
+    preview_tx: Option<&mpsc::Sender<PreviewJob>>,
+    preview_in_flight: &mut bool,
+    control_gen: &AtomicU64,
+) {
+    if *preview_in_flight {
+        return;
+    }
+    let Some(utt) = active.as_mut() else {
+        return;
+    };
+    let now = Instant::now();
+    if !utt.ready_for_preview(now) {
+        return;
+    }
+    let Some(tx) = preview_tx else {
+        return;
+    };
+    let generation = control_gen.load(Ordering::Acquire);
+    let approx_secs = utt.pcm.len().div_ceil(SAMPLE_RATE);
+    let max_tokens = (approx_secs * 10 + 12).clamp(24, 160);
+    let job = PreviewJob {
+        session_id: utt.session_id,
+        generation,
+        pcm: utt.pcm.clone(),
+        system_prompt: utt.system_prompt.clone(),
+        hotword_terms: utt.hotword_terms.clone(),
+        max_tokens,
+    };
+    utt.last_preview_samples = utt.pcm.len();
+    utt.next_preview_not_before = now + PREVIEW_MIN_INTERVAL;
+    if tx.send(job).is_ok() {
+        *preview_in_flight = true;
+    }
 }
 
 /// Runs the portable CPU worker on process `stdin`/`stdout` until `Shutdown`, EOF, or idle expiry.
@@ -165,30 +288,94 @@ fn run_worker_io<R: Read + Send + 'static, W: Write>(
             }
         });
 
+    let control_gen = Arc::new(AtomicU64::new(0));
     let mut loaded_dir: Option<PathBuf> = None;
-    let mut engine: Option<Qwen3AsrEngine> = None;
+    let mut engine: Option<Arc<Qwen3AsrEngine>> = None;
+    let mut preview_tx: Option<mpsc::Sender<PreviewJob>> = None;
+    let mut preview_rx: Option<mpsc::Receiver<PreviewOutcome>> = None;
+    let mut preview_in_flight = false;
     let mut active: Option<ActiveUtterance> = None;
     let mut current_idle_timeout = idle_timeout;
 
     loop {
         let frame_res = if active.is_some() {
             match rx.recv_timeout(ACTIVE_RECV_POLL) {
-                Ok(frame) => frame,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Ok(frame) => Some(frame),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else if let Some(timeout) = current_idle_timeout {
             match rx.recv_timeout(timeout) {
-                Ok(frame) => frame,
+                Ok(frame) => Some(frame),
                 Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
                     break;
                 }
             }
         } else {
             match rx.recv() {
-                Ok(frame) => frame,
+                Ok(frame) => Some(frame),
                 Err(mpsc::RecvError) => break,
             }
+        };
+
+        // Drain completed background previews promptly while recording.
+        if let Some(prx) = preview_rx.as_ref() {
+            while let Ok(outcome) = prx.try_recv() {
+                preview_in_flight = false;
+                let cur_gen = control_gen.load(Ordering::Acquire);
+                let Some(utt) = active.as_ref() else {
+                    continue;
+                };
+                let session_id = utt.session_id;
+                let system_prompt = utt.system_prompt.clone();
+                let output_style = utt.output_style;
+                if outcome.session_id != session_id || outcome.generation != cur_gen {
+                    continue;
+                }
+                match outcome.result {
+                    Ok(Some(raw)) => {
+                        let text = engine.as_deref().map_or_else(
+                            || raw.clone(),
+                            |eng| deliver_single_utterance(eng, &raw, &system_prompt, output_style),
+                        );
+                        if !text.is_empty()
+                            && active.as_ref().is_some_and(|u| text != u.last_emitted)
+                        {
+                            if let Some(utt_mut) = active.as_mut() {
+                                utt_mut.last_emitted.clone_from(&text);
+                            }
+                            write_json_frame(
+                                &mut writer,
+                                &WorkerMsg::Partial {
+                                    session_id,
+                                    text,
+                                    replace_prev: false,
+                                },
+                            )?;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        write_json_frame(
+                            &mut writer,
+                            &WorkerMsg::Error {
+                                session_id,
+                                message: e.to_string(),
+                            },
+                        )?;
+                    }
+                }
+            }
+        }
+
+        let Some(frame_res) = frame_res else {
+            maybe_dispatch_preview(
+                &mut active,
+                preview_tx.as_ref(),
+                &mut preview_in_flight,
+                &control_gen,
+            );
+            continue;
         };
 
         let frame = match frame_res {
@@ -209,6 +396,7 @@ fn run_worker_io<R: Read + Send + 'static, W: Write>(
             InboundHostFrame::Eof | InboundHostFrame::Control(HostMsg::Shutdown) => break,
             InboundHostFrame::Control(HostMsg::LmRescueResponse { .. }) => {}
             InboundHostFrame::Control(HostMsg::Cancel) => {
+                control_gen.fetch_add(1, Ordering::Release);
                 active = None;
             }
             InboundHostFrame::Control(HostMsg::SetIdleTimeout { idle_timeout_secs }) => {
@@ -219,11 +407,12 @@ fn run_worker_io<R: Read + Send + 'static, W: Write>(
                 session_id,
                 model_dir,
                 system_prompt,
-                live_preview: _,
+                live_preview,
                 max_record_secs,
                 output_style,
                 prev_commit: _,
             }) => {
+                control_gen.fetch_add(1, Ordering::Release);
                 let dir_path = PathBuf::from(&model_dir);
                 let needs_load =
                     loaded_dir.as_deref() != Some(dir_path.as_path()) || engine.is_none();
@@ -231,6 +420,12 @@ fn run_worker_io<R: Read + Send + 'static, W: Write>(
                     write_json_frame(&mut writer, &WorkerMsg::Loading { session_id })?;
                     match Qwen3AsrEngine::load_from_dir(Path::new(&model_dir)) {
                         Ok(loaded) => {
+                            let loaded = Arc::new(loaded);
+                            let (ptx, prx) =
+                                spawn_preview_thread(Arc::clone(&loaded), Arc::clone(&control_gen));
+                            preview_tx = Some(ptx);
+                            preview_rx = Some(prx);
+                            preview_in_flight = false;
                             engine = Some(loaded);
                             loaded_dir = Some(dir_path);
                         }
@@ -247,12 +442,11 @@ fn run_worker_io<R: Read + Send + 'static, W: Write>(
                         }
                     }
                 }
-                let native_written = engine
-                    .as_ref()
-                    .is_some_and(Qwen3AsrEngine::supports_written_style);
+                let native_written = engine.as_ref().is_some_and(|e| e.supports_written_style());
                 active = Some(ActiveUtterance::new(
                     session_id,
                     &system_prompt,
+                    live_preview,
                     output_style,
                     max_record_secs,
                 ));
@@ -268,9 +462,16 @@ fn run_worker_io<R: Read + Send + 'static, W: Write>(
                 if let Some(utt) = active.as_mut() {
                     utt.push_pcm(&samples);
                 }
+                maybe_dispatch_preview(
+                    &mut active,
+                    preview_tx.as_ref(),
+                    &mut preview_in_flight,
+                    &control_gen,
+                );
             }
             InboundHostFrame::Control(HostMsg::Flush) => {
-                finish_utterance(engine.as_ref(), active.take(), &mut writer)?;
+                control_gen.fetch_add(1, Ordering::Release);
+                finish_utterance(engine.as_deref(), active.take(), &mut writer)?;
             }
         }
     }

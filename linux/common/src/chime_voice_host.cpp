@@ -329,27 +329,44 @@ pid_t spawnCapture(const CaptureSpec &spec, const std::string &path) {
     return pid;
 }
 
-std::vector<float> readPcmFile(const std::string &path, std::size_t maxSamples) {
-    std::vector<float> samples;
+/// Reads newly appended 16 kHz S16LE mono PCM bytes from `path` starting at `startOffset`,
+/// appending normalized f32 samples to `samples` until `maxSamples` is reached. Returns the new
+/// byte offset so callers can stream a growing capture file incrementally.
+std::uint64_t readPcmFromFile(const std::string &path, std::uint64_t startOffset,
+                              std::vector<float> &samples, std::size_t maxSamples) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        return samples;
+        return startOffset;
+    }
+    in.seekg(static_cast<std::streamoff>(startOffset), std::ios::beg);
+    if (!in) {
+        return startOffset;
     }
     constexpr std::size_t kChunkBytes = 8192;
     std::vector<unsigned char> buf(kChunkBytes);
+    std::uint64_t offset = startOffset;
     while (in && samples.size() < maxSamples) {
         in.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
         const std::streamsize got = in.gcount();
-        const std::size_t pairs = static_cast<std::size_t>(got) / 2;
-        samples.reserve(std::min(maxSamples, samples.size() + pairs));
+        if (got <= 0) {
+            break;
+        }
+        // Only consume complete 16-bit samples; leave any trailing odd byte for the next read.
+        const std::size_t whole = static_cast<std::size_t>(got) & ~std::size_t{1};
+        offset += whole;
+        in.seekg(-(got - static_cast<std::streamsize>(whole)), std::ios::cur);
+        const std::size_t pairs = whole / 2;
         for (std::size_t i = 0; i < pairs && samples.size() < maxSamples; ++i) {
             const auto lo = static_cast<std::uint16_t>(buf[i * 2]);
             const auto hi = static_cast<std::uint16_t>(buf[i * 2 + 1]) << 8U;
             const auto raw = static_cast<std::int16_t>(lo | hi);
             samples.push_back(static_cast<float>(raw) / 32768.0F);
         }
+        if (whole < static_cast<std::size_t>(got)) {
+            break;
+        }
     }
-    return samples;
+    return offset;
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,7 +1053,7 @@ struct ChimeVoiceHost::Impl {
         bridge->voiceSetIdleTimeout(idleTimeout);
         std::string startErr;
         if (!bridge->voiceStart(voiceWorker, voiceModelDir, /*system_prompt*/ std::string(),
-                                /*prev_commit*/ std::string(), /*live_preview*/ false,
+                                /*prev_commit*/ std::string(), cfg.live_preview,
                                 maxRecordSecs, cfg.output_style, &startErr)) {
             killAndReap(capturePid);
             ::unlink(audioPath.c_str());
@@ -1050,6 +1067,20 @@ struct ChimeVoiceHost::Impl {
         const auto recordStart = Clock::now();
         bool recordingCancelled = false;
         auto lastStatusUpdate = recordStart;
+        const std::size_t maxSamples = static_cast<std::size_t>(maxRecordSecs) * 16000;
+        std::vector<float> pcm;
+        std::uint64_t pcmReadOffset = 0;
+        std::string lastPreviewText;
+        std::size_t pushedSamples = 0;
+        auto pumpCapture = [&]() {
+            pcmReadOffset = readPcmFromFile(audioPath, pcmReadOffset, pcm, maxSamples);
+            constexpr std::size_t kPushChunk = 16000;
+            while (pushedSamples < pcm.size()) {
+                const std::size_t count = std::min(kPushChunk, pcm.size() - pushedSamples);
+                bridge->voicePushPcm(pcm.data() + pushedSamples, count);
+                pushedSamples += count;
+            }
+        };
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(mu);
@@ -1069,6 +1100,14 @@ struct ChimeVoiceHost::Impl {
             if (recordingCancelled) {
                 break;
             }
+            pumpCapture();
+            if (cfg.live_preview) {
+                const VoiceSnapshotView live = bridge->voiceTakeSnapshot();
+                if (!live.text.empty() && live.text != lastPreviewText) {
+                    lastPreviewText = live.text;
+                    pushEvent(VoiceHostEventKind::Preview, live.text);
+                }
+            }
             const auto now = Clock::now();
             const auto elapsedMs =
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - recordStart).count();
@@ -1078,7 +1117,9 @@ struct ChimeVoiceHost::Impl {
             if (now - lastStatusUpdate >= std::chrono::milliseconds(250)) {
                 lastStatusUpdate = now;
                 const auto secs = static_cast<int>(elapsedMs / 1000);
-                pushStatus("语音录音中… " + std::to_string(secs) + "s");
+                if (lastPreviewText.empty() || !cfg.live_preview) {
+                    pushStatus("语音录音中… " + std::to_string(secs) + "s");
+                }
             }
         }
         killAndReap(capturePid);
@@ -1089,10 +1130,7 @@ struct ChimeVoiceHost::Impl {
             finishSession(true);
             return;
         }
-
-        const std::size_t maxSamples =
-            static_cast<std::size_t>(maxRecordSecs) * 16000;
-        std::vector<float> pcm = readPcmFile(audioPath, maxSamples);
+        pumpCapture();
         ::unlink(audioPath.c_str());
         if (pcm.empty()) {
             bridge->voiceCancel();
@@ -1108,11 +1146,6 @@ struct ChimeVoiceHost::Impl {
             return;
         }
         pushStatus("语音识别中…");
-        constexpr std::size_t kPushChunk = 16000;
-        for (std::size_t off = 0; off < pcm.size(); off += kPushChunk) {
-            const std::size_t count = std::min(kPushChunk, pcm.size() - off);
-            bridge->voicePushPcm(pcm.data() + off, count);
-        }
         bridge->voiceStop();
 
         VoiceSnapshotView snapshot;

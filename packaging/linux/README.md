@@ -203,8 +203,8 @@ packaging/linux/install-models.sh                # rerank + voice + rewrite
 packaging/linux/install-models.sh --set voice    # one pack: rerank|voice|rewrite
 ```
 
-There is no in-app downloader or settings GUI yet. CPU voice output is final-only (no streaming
-preview). Fcitx5 wake delivery uses `EventDispatcher` on Fcitx5 `>= 5.1.9`; on older builds
+There is no in-app downloader or settings GUI yet. CPU voice supports live streaming previews
+while recording (`[voice] live_preview = true` by default). Fcitx5 wake delivery uses `EventDispatcher` on Fcitx5 `>= 5.1.9`; on older builds
 (Ubuntu 24.04 ships 5.1.7) the addon uses a 25 ms main-loop polling fallback only while async
 work is active. The portable CPU backend uses runtime-dispatched AVX2/FMA kernels (with a scalar
 fallback), rayon row parallelism, and batched prefill/audio decoding; on a Ryzen 7 4800H release
@@ -235,9 +235,9 @@ acceptance report, packaging checks, and the manual desktop checklist.
   `~/.local/share/chime/neural/` (background async worker with wake/poll delivery; Stage-1
   fallback otherwise), plus the portable CPU rewrite model/worker (`chime-rewrite`), portable CPU
   voice worker + `chime_voice_*` protocol/FFI (`chime-voice-worker` / `chime_voice_worker_main`),
-  and shared voice transcript-polish pipeline. CPU voice worker output is final-only with
-  decoding-time hotword trie logit biasing (no streaming preview cache, `BI-12L` rescuer, or
-  neural Pass-2). Both frontends wire hold-to-talk dictation and selected-text voice rewrite
+  and shared voice transcript-polish pipeline. CPU voice worker supports live streaming `Partial`
+  previews with decoding-time hotword trie logit biasing (no cross-preview preview cache,
+  `BI-12L` rescuer, or neural Pass-2). Both frontends wire hold-to-talk dictation and selected-text voice rewrite
   through the shared voice host; install packs with `packaging/linux/install-models.sh` (no in-app
   downloader/settings UI).
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per

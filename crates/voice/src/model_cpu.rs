@@ -405,8 +405,37 @@ impl Qwen3AsrEngine {
         hotword_terms: &[String],
         max_tokens: usize,
     ) -> Result<String, VoiceError> {
+        self.transcribe_with_hotwords_cancellable(
+            pcm_16k,
+            system_prompt,
+            hotword_terms,
+            max_tokens,
+            None,
+            true,
+        )?
+        .ok_or_else(|| VoiceError::Compute("CPU ASR cancelled unexpectedly".to_owned()))
+    }
+
+    /// Cancellable variant of [`Self::transcribe_with_hotwords`].
+    ///
+    /// When `cancel` fires between encoder chunks, decoder audio chunks, or generated tokens this
+    /// returns `Ok(None)` promptly, leaving the mutex and decoder cache reusable for the final
+    /// decode. `allow_retry` controls whether the suspicious-output/prompt-echo retry runs.
+    fn transcribe_with_hotwords_cancellable(
+        &self,
+        pcm_16k: &[f32],
+        system_prompt: &str,
+        hotword_terms: &[String],
+        max_tokens: usize,
+        cancel: Option<PreviewCancel<'_>>,
+        allow_retry: bool,
+    ) -> Result<Option<String>, VoiceError> {
+        let is_cancelled = || cancel.is_some_and(PreviewCancel::is_cancelled);
         if !has_speech_energy(pcm_16k) {
-            return Ok(String::new());
+            return Ok(Some(String::new()));
+        }
+        if is_cancelled() {
+            return Ok(None);
         }
         let normalized_pcm = normalize_low_gain_speech_pcm(pcm_16k);
         let asr_tag_id = self.tokenizer.special_id(ASR_TEXT_TAG).unwrap_or(151_704);
@@ -426,10 +455,13 @@ impl Qwen3AsrEngine {
             .asr
             .lock()
             .map_err(|_| VoiceError::Compute("CPU ASR mutex poisoned".to_owned()))?;
-        let (audio_feats, audio_len) = guard
-            .encode_audio(&mel_f32, feat_len)
-            .map_err(map_compute)?;
-        let mut out_ids = self.decode_with_parts(
+        let Some((audio_feats, audio_len)) = guard
+            .encode_audio_cancellable(&mel_f32, feat_len, &is_cancelled)
+            .map_err(map_compute)?
+        else {
+            return Ok(None);
+        };
+        let Some(mut out_ids) = self.decode_with_parts(
             &mut guard,
             &prefix_ids,
             &audio_feats,
@@ -437,15 +469,20 @@ impl Qwen3AsrEngine {
             &suffix_ids,
             max_tokens,
             hotword_trie.as_ref(),
-        )?;
+            cancel,
+        )?
+        else {
+            return Ok(None);
+        };
         let raw_check = self.tokenizer.decode_raw(&out_ids);
         let (_, text_check) = parse_asr_output(&raw_check);
-        if !system_prompt.is_empty()
+        if allow_retry
+            && !system_prompt.is_empty()
             && (is_suspicious_asr_output(&out_ids, false, asr_tag_id, pcm_16k.len())
                 || is_pass1_prompt_echo(&text_check, system_prompt))
         {
             let (empty_prefix, empty_suffix) = self.tokenizer.build_asr_prompt_parts("");
-            out_ids = self.decode_with_parts(
+            let Some(retried) = self.decode_with_parts(
                 &mut guard,
                 &empty_prefix,
                 &audio_feats,
@@ -453,11 +490,16 @@ impl Qwen3AsrEngine {
                 &empty_suffix,
                 max_tokens,
                 None,
-            )?;
+                cancel,
+            )?
+            else {
+                return Ok(None);
+            };
+            out_ids = retried;
         }
         let raw = self.tokenizer.decode_raw(&out_ids);
         let (_, text) = parse_asr_output(&raw);
-        Ok(text)
+        Ok(Some(text))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -470,7 +512,8 @@ impl Qwen3AsrEngine {
         suffix_ids: &[i32],
         max_tokens: usize,
         hotword_trie: Option<&HotwordBiasTrie>,
-    ) -> Result<Vec<i32>, VoiceError> {
+        cancel: Option<PreviewCancel<'_>>,
+    ) -> Result<Option<Vec<i32>>, VoiceError> {
         let p_u32: Vec<u32> = prefix_ids
             .iter()
             .map(|&id| u32::try_from(id).unwrap_or(0))
@@ -481,8 +524,9 @@ impl Qwen3AsrEngine {
             .collect();
         let eos = self.eos_ids();
         let mut bias = hotword_trie.map(HotwordTrieBias::new);
-        let out = asr
-            .transcribe_greedy_with_bias(
+        let is_cancelled = || cancel.is_some_and(PreviewCancel::is_cancelled);
+        let Some(out) = asr
+            .transcribe_greedy_with_bias_cancellable(
                 &p_u32,
                 audio_feats,
                 audio_len,
@@ -490,8 +534,12 @@ impl Qwen3AsrEngine {
                 max_tokens,
                 &eos,
                 bias.as_mut().map(|b| b as &mut dyn GreedyDecodeBias),
+                &is_cancelled,
             )
-            .map_err(map_compute)?;
+            .map_err(map_compute)?
+        else {
+            return Ok(None);
+        };
         let mut i32_ids: Vec<i32> = out
             .into_iter()
             .map(|id| i32::try_from(id).unwrap_or(i32::MAX))
@@ -500,7 +548,7 @@ impl Qwen3AsrEngine {
         if let Some(trimmed) = detect_repetition_loop(&i32_ids) {
             i32_ids.truncate(trimmed);
         }
-        Ok(i32_ids)
+        Ok(Some(i32_ids))
     }
 
     fn eos_ids(&self) -> Vec<i32> {
@@ -608,13 +656,15 @@ impl Qwen3AsrEngine {
         if cancel.is_some_and(PreviewCancel::is_cancelled) {
             return Ok(None);
         }
-        Ok(Some(self.transcribe_streaming(
+        self.transcribe_streaming_with_hotwords(
             pcm_16k,
             system_prompt,
+            &[],
             max_tokens,
             cache,
             is_final,
-        )?))
+            cancel,
+        )
     }
 
     /// Cancellable streaming transcription with hotword/history terms accepted for API parity.
@@ -640,12 +690,14 @@ impl Qwen3AsrEngine {
         if is_final {
             cache.last_confidence = Some(TranscriptConfidence::default());
         }
-        Ok(Some(self.transcribe_with_hotwords(
+        self.transcribe_with_hotwords_cancellable(
             pcm_16k,
             system_prompt,
             hotword_terms,
             max_tokens,
-        )?))
+            cancel,
+            is_final || cancel.is_none(),
+        )
     }
 }
 
