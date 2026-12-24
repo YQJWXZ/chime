@@ -19,8 +19,8 @@ use std::{
 };
 
 use chime_core::{
-    Candidate, ChimeConfig, ChimeEngine, EngineResponse, KeyEvent, NeuralReranker, TouchKeyAlt,
-    TouchKeyHint,
+    Candidate, ChimeConfig, ChimeEngine, ChimePaths, EngineResponse, KeyEvent, NeuralReranker,
+    TouchKeyAlt, TouchKeyHint,
 };
 use serde::Deserialize;
 #[cfg(any(
@@ -1093,6 +1093,49 @@ pub unsafe extern "C" fn chime_set_config_json(
     }
 }
 
+/// Loads and returns the persisted [`ChimeConfig`] from the platform default config path as JSON.
+///
+/// Unlike [`chime_get_config_json`] this does not construct an engine or load models, which keeps
+/// standalone settings UIs lightweight.
+///
+/// # Safety
+///
+/// Returned string must be freed via [`chime_string_free`].
+#[unsafe(no_mangle)]
+pub extern "C" fn chime_config_load_default_json() -> *mut c_char {
+    ffi_guard(std::ptr::null_mut(), || {
+        let paths = ChimePaths::resolve();
+        let cfg = ChimeConfig::load_or_init(&paths.config_file()).unwrap_or_default();
+        encode_json(&cfg)
+    })
+}
+
+/// Validates, normalizes, and saves [`ChimeConfig`] from JSON to the platform default config path.
+///
+/// Runs in the current process without constructing an engine; Linux frontends hot-reload
+/// `config.toml` on their next key event.
+///
+/// # Safety
+///
+/// `config_json` must be a valid NUL-terminated UTF-8 string pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chime_config_save_default_json(config_json: *const c_char) -> bool {
+    if config_json.is_null() {
+        return false;
+    }
+    // SAFETY: Caller contract.
+    unsafe {
+        ffi_guard(false, || {
+            let raw = CStr::from_ptr(config_json).to_string_lossy();
+            let Ok(cfg) = serde_json::from_str::<ChimeConfig>(&raw) else {
+                return false;
+            };
+            let paths = ChimePaths::resolve();
+            cfg.save(&paths.config_file()).is_ok()
+        })
+    }
+}
+
 /// Returns live [`chime_core::EngineStatus`] diagnostics as JSON.
 ///
 /// # Safety
@@ -1622,6 +1665,21 @@ pub unsafe extern "C" fn chime_string_free(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_default_json_round_trips_without_engine() {
+        // SAFETY: No pointers cross the FFI boundary except the owned JSON string.
+        let ptr = chime_config_load_default_json();
+        assert!(!ptr.is_null());
+        let json = unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { chime_string_free(ptr) };
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid config json");
+        assert_eq!(parsed["scheme"], serde_json::json!("full"));
+        assert!(parsed["voice"].is_object());
+        assert!(unsafe { chime_config_save_default_json(std::ptr::null()) } == false);
+    }
 
     #[test]
     fn test_should_parse_2d_touch_neighbors_json_safely() {

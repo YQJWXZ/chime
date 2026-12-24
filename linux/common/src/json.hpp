@@ -41,4 +41,7 @@ public:
 /// Parses one complete JSON document. Returns `std::nullopt` on malformed input.
 std::optional<Value> parse(std::string_view text);
 
+/// Serializes a JSON value back into compact UTF-8 text accepted by `chime_set_config_json`.
+std::string dump(const Value &value);
+
 } // namespace chime::json

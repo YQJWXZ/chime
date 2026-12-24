@@ -249,6 +249,8 @@ rm -rf /tmp/chime_private_personal
 | `crates/ffi` | 无状态窄 C ABI 接口层，衔接 Rust 核心与 Swift 6 宿主 |
 | `apps/cli` | `chime` 命令行工具集（`decode`、`dict-build-base`、`dict-compile`、`pack`、`corpus-export`、`eval` 与全套 `bench` 评测） |
 | `macos/` | Swift 6 `@MainActor` 原生 `InputMethodKit` 应用包（`Chime.app`）、会话锚定候选栏、`5×5` 网格、零遥测自动更新器与偏好设置窗口 |
+| `linux/` | Linux 移植前端：`fcitx5/` 插件（`libchime-fcitx5.so`）、`ibus/` 原生引擎（`chime-ibus-engine`）、`common/` 共享桥接与语音宿主、`settings/` GTK4 + libadwaita 设置与模型下载窗口（`chime-settings`） |
+| `packaging/` | macOS Homebrew Cask、Linux `.deb` 构建脚本与 AUR `PKGBUILD`（Fcitx5 / IBus / Settings）及模型安装脚本 |
 | `tools/` | `BI-12L` / `BI-16L` 蒸馏与 QAT（`train_tier1_bi12l.py`、`train_tier2_bi12l.py`）、`EAGLE-1L` & 智能标点训练、12L SNLM-LoRA 训练（`colab_train_loras.py`）与 MLX 量化工具 |
 | `paper/` | Typst 学术论文源码（`chime-paper.typ`、`figures.typ`）、可复现实验结果及 arXiv LaTeX 投稿包（`paper/arxiv/`） |
 | `site/` | GitHub Pages 静态落地页、交互式诗词 `Tab` 续写演示、官方基准面板与 `.imepack` 下载中心 |
@@ -270,6 +272,27 @@ make release-artifacts
 # 编译 Typst 学术论文 PDF 与 arXiv pdflatex 源码包
 make paper-arxiv
 ```
+
+### Linux 桌面（Fcitx5 / IBus + 可选设置窗口）
+
+Chime 的可移植核心（`chime-ffi --no-default-features --features rewrite-cpu,voice-cpu,neural-cpu`，
+纯 Rust CPU 推理 + 便携语音/改写 worker，无 Apple MLX/Metal 依赖）同时驱动 **Fcitx5 插件**、
+**IBus 原生引擎**与 **GTK4 + libadwaita 设置窗口**，共享 `~/.config/chime/config.toml` 与
+`${XDG_DATA_HOME:-~/.local/share}/chime/` 数据目录：
+
+```bash
+make linux-core-dict                       # 获取平台无关的离线词典 core.imedict
+make fcitx5-build && sudo make fcitx5-install   # 或 make ibus-build && sudo make ibus-install
+make settings-build && sudo make settings-install   # 可选：chime-settings 配置与模型下载窗口
+```
+
+- **离线语音听写与选区改写**：右 Ctrl 按住说话（可在「语音」页切换热键、按住/混合/轻按切换、
+  流式预览、输出风格、空闲卸载等），录音中实时显示流式 `Partial` 预览；选中文本时语音指令改写选区。
+- **模型一键下载**：`chime-settings` 的「模型」页从 GitHub Releases / Hugging Face 下载
+  CPU 神经重排、`Qwen3-ASR 0.6B` 语音包与 `Qwen3-1.7B-4bit` 改写 LoRA，校验 SHA-256 后安装；
+  也可用 `packaging/linux/install-models.sh`。
+- 详见 [`docs/linux-fcitx5.md`](docs/linux-fcitx5.md)、[`docs/linux-ibus.md`](docs/linux-ibus.md)、
+  [`docs/linux-settings.md`](docs/linux-settings.md) 与 [`docs/linux-acceptance.md`](docs/linux-acceptance.md)。
 
 ---
 

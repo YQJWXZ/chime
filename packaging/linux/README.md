@@ -203,8 +203,10 @@ packaging/linux/install-models.sh                # rerank + voice + rewrite
 packaging/linux/install-models.sh --set voice    # one pack: rerank|voice|rewrite
 ```
 
-There is no in-app downloader or settings GUI yet. CPU voice supports live streaming previews
-while recording (`[voice] live_preview = true` by default). Fcitx5 wake delivery uses `EventDispatcher` on Fcitx5 `>= 5.1.9`; on older builds
+The optional GTK4 + libadwaita **Chime Settings** app (`make settings-build`,
+`docs/linux-settings.md`) edits `~/.config/chime/config.toml` and downloads/verifies the model
+packs (a GUI equivalent of `packaging/linux/install-models.sh`). CPU voice supports live
+streaming previews while recording (`[voice] live_preview = true` by default). Fcitx5 wake delivery uses `EventDispatcher` on Fcitx5 `>= 5.1.9`; on older builds
 (Ubuntu 24.04 ships 5.1.7) the addon uses a 25 ms main-loop polling fallback only while async
 work is active. The portable CPU backend uses runtime-dispatched AVX2/FMA kernels (with a scalar
 fallback), rayon row parallelism, and batched prefill/audio decoding; on a Ryzen 7 4800H release
@@ -238,8 +240,8 @@ acceptance report, packaging checks, and the manual desktop checklist.
   and shared voice transcript-polish pipeline. CPU voice worker supports live streaming `Partial`
   previews with decoding-time hotword trie logit biasing (no cross-preview preview cache,
   `BI-12L` rescuer, or neural Pass-2). Both frontends wire hold-to-talk dictation and selected-text voice rewrite
-  through the shared voice host; install packs with `packaging/linux/install-models.sh` (no in-app
-  downloader/settings UI).
+  through the shared voice host; install packs with `packaging/linux/install-models.sh` or the
+  optional Chime Settings app (`chime-settings`, `docs/linux-settings.md`).
 - Fcitx5 and IBus frontends are both native; only one input framework should be active per
   session. `.deb` co-install, installed-package real-model suites, and a GTK3 X11 smoke test are
   verified in [`docs/linux-acceptance.md`](../../docs/linux-acceptance.md); physical GNOME/Wayland
@@ -251,7 +253,8 @@ acceptance report, packaging checks, and the manual desktop checklist.
   app.
 - `replace_prev_chars` (inline English autocorrect/undo) uses `DeleteSurroundingText` when the
   client advertises SurroundingText, otherwise best-effort forwarded Backspace events.
-- Config is edited manually in `~/.config/chime/config.toml` (hot-reloaded); there is no Linux
-  settings UI.
+- Config is hot-reloaded from `~/.config/chime/config.toml`; it can be edited in the optional
+  `chime-settings` GTK4/libadwaita window (`docs/linux-settings.md`, covers input/voice/models) or
+  manually for the remaining keys.
 - See `docs/linux-fcitx5.md` and `docs/linux-ibus.md` for per-host setup, usage, and
   troubleshooting.

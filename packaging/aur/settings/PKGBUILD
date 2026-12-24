@@ -1,0 +1,44 @@
+# Maintainer: Chime Linux port maintainers
+# AUR package for the Chime Settings GTK4 + libadwaita configuration app on the Linux port branch.
+# Update _repo/_branch to tyrchen/chime main once the Linux port is upstreamed.
+pkgname=chime-settings-git
+pkgver=0.43.1
+pkgrel=1
+pkgdesc="GTK4 + libadwaita settings and model downloader for the Chime offline Pinyin IME (Linux port, git)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/YQJWXZ/chime"
+license=('custom:MITNC-1.0')
+depends=('gtk4' 'libadwaita' 'libsoup3' 'gcc-libs' 'unzip')
+makedepends=('git' 'cmake' 'pkgconf' 'rust' 'cargo')
+optdepends=('chime-fcitx5-git: Fcitx5 frontend for Chime'
+            'chime-ibus-git: IBus frontend for Chime')
+provides=('chime-settings')
+conflicts=('chime-settings')
+# Rust static linking of the bundled SQLite C object breaks under Arch's global -flto=auto.
+options=('!lto')
+source=("$pkgname::git+$url.git#branch=feat/linux-port")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$pkgname"
+    local desc
+    desc="$(git describe --long --tags --abbrev=7 2>/dev/null)" || desc=""
+    if [[ -n "$desc" ]]; then
+        printf '%s\n' "$desc" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+    else
+        printf '0.43.1.r0.g%s\n' "$(git rev-parse --short=7 HEAD)"
+    fi
+}
+
+build() {
+    cd "$pkgname"
+    make SETTINGS_PREFIX=/usr settings-build
+}
+
+package() {
+    cd "$pkgname"
+    make DESTDIR="$pkgdir" SETTINGS_PREFIX=/usr settings-install
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+    install -Dm644 docs/linux-settings.md "$pkgdir/usr/share/doc/$pkgname/linux-settings.md"
+}

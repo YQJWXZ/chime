@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <system_error>
 
@@ -407,6 +408,110 @@ std::uint64_t Value::uintOr(std::string_view key, std::uint64_t fallback) const 
 std::optional<Value> parse(std::string_view text) {
     Parser parser(text);
     return parser.parseDocument();
+}
+
+namespace {
+
+void dumpString(const std::string &text, std::string &out) {
+    out.push_back('"');
+    for (const unsigned char c : text) {
+        switch (c) {
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\b':
+            out += "\\b";
+            break;
+        case '\f':
+            out += "\\f";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                out += buf;
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+}
+
+void dumpValue(const Value &value, std::string &out) {
+    switch (value.type) {
+    case Value::Type::Null:
+        out += "null";
+        break;
+    case Value::Type::Bool:
+        out += value.boolean ? "true" : "false";
+        break;
+    case Value::Type::Number: {
+        const double number = value.number;
+        if (std::isfinite(number) && number == std::trunc(number) && std::fabs(number) < 9.0e15) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.0f", number);
+            out += buf;
+        } else if (std::isfinite(number)) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", number);
+            out += buf;
+        } else {
+            out += "0";
+        }
+        break;
+    }
+    case Value::Type::String:
+        dumpString(value.string, out);
+        break;
+    case Value::Type::Array:
+        out.push_back('[');
+        for (std::size_t i = 0; i < value.array.size(); ++i) {
+            if (i > 0) {
+                out.push_back(',');
+            }
+            dumpValue(value.array[i], out);
+        }
+        out.push_back(']');
+        break;
+    case Value::Type::Object: {
+        out.push_back('{');
+        bool first = true;
+        for (const auto &entry : value.object) {
+            if (!first) {
+                out.push_back(',');
+            }
+            first = false;
+            dumpString(entry.first, out);
+            out.push_back(':');
+            dumpValue(entry.second, out);
+        }
+        out.push_back('}');
+        break;
+    }
+    }
+}
+
+} // namespace
+
+std::string dump(const Value &value) {
+    std::string out;
+    out.reserve(512);
+    dumpValue(value, out);
+    return out;
 }
 
 } // namespace chime::json

@@ -102,6 +102,8 @@ char *chime_import_user_sync_json(ChimeEngineHandle *engine, const char *sync_js
 bool chime_reload_user_habits(ChimeEngineHandle *engine);
 char *chime_get_config_json(ChimeEngineHandle *engine);
 bool chime_set_config_json(ChimeEngineHandle *engine, const char *config_json);
+char *chime_config_load_default_json(void);
+bool chime_config_save_default_json(const char *config_json);
 char *chime_get_status_json(ChimeEngineHandle *engine);
 size_t chime_ingest_live_context_text(ChimeEngineHandle *engine, const char *text);
 void chime_clear_live_context(ChimeEngineHandle *engine);

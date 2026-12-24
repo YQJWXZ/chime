@@ -251,6 +251,8 @@ rm -rf /tmp/chime_private_personal
 | `crates/ffi` | Stateless C ABI boundary bridging Rust engine and Swift 6 host |
 | `apps/cli` | `chime` CLI (`decode`, `dict-build-base`, `dict-compile`, `pack`, `corpus-export`, `eval`, and `bench` suites) |
 | `macos/` | Swift 6 `@MainActor` `InputMethodKit` app bundle (`Chime.app`), session-anchored candidate bar, `5x5` grid, verified zero-telemetry updater, and Settings UI |
+| `linux/` | Linux port frontends: `fcitx5/` addon (`libchime-fcitx5.so`), `ibus/` native engine (`chime-ibus-engine`), `common/` shared bridge and voice host, `settings/` GTK4 + libadwaita settings & model downloader (`chime-settings`) |
+| `packaging/` | macOS Homebrew Cask, Linux `.deb` build scripts, AUR `PKGBUILD`s (Fcitx5 / IBus / Settings), and model installer |
 | `tools/` | `BI-12L` / `BI-16L` distillation & QAT (`train_tier1_bi12l.py`, `train_tier2_bi12l.py`), `EAGLE-1L` & SmartPunct trainers, 12L SNLM-LoRA (`colab_train_loras.py`), and MLX quantization |
 | `paper/` | Research paper in Typst (`chime-paper.typ`, `figures.typ`), reproducible Metal ablation results, and arXiv LaTeX bundle (`paper/arxiv/`) |
 | `site/` | Static GitHub Pages landing page, interactive `Tab` poetry demo, benchmark table, and `.imepack` download hub |
@@ -272,6 +274,28 @@ make release-artifacts
 # Compile research paper PDF (Typst) and arXiv pdflatex tarball
 make paper-arxiv
 ```
+
+### Linux Desktop (Fcitx5 / IBus + Optional Settings App)
+
+Chime's portable core (`chime-ffi --no-default-features --features rewrite-cpu,voice-cpu,neural-cpu`,
+pure-Rust CPU inference + portable voice/rewrite workers, no Apple MLX/Metal code) powers a
+**Fcitx5 addon**, a **native IBus engine**, and a **GTK4 + libadwaita settings window**, all
+sharing `~/.config/chime/config.toml` and `${XDG_DATA_HOME:-~/.local/share}/chime/`:
+
+```bash
+make linux-core-dict                              # fetch the platform-independent core.imedict
+make fcitx5-build && sudo make fcitx5-install     # or make ibus-build && sudo make ibus-install
+make settings-build && sudo make settings-install # optional: chime-settings config & model downloader
+```
+
+- **Offline voice dictation & selected-text rewrite**: hold Right Ctrl to dictate (switch hotkey,
+  hold/hybrid/toggle, live streaming `Partial` preview, output style, idle unload on the Voice
+  page); speak an instruction over a selection to rewrite it.
+- **One-click model download**: the `chime-settings` Models page fetches the CPU neural reranker,
+  `Qwen3-ASR 0.6B` voice pack, and `Qwen3-1.7B-4bit` rewrite LoRA from GitHub Releases / Hugging
+  Face, verifies SHA-256, and installs them (or use `packaging/linux/install-models.sh`).
+- See [`docs/linux-fcitx5.md`](docs/linux-fcitx5.md), [`docs/linux-ibus.md`](docs/linux-ibus.md),
+  [`docs/linux-settings.md`](docs/linux-settings.md), and [`docs/linux-acceptance.md`](docs/linux-acceptance.md).
 
 ---
 

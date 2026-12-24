@@ -155,9 +155,39 @@ jobs:
           CHIME_IBUS_ENGINE=/usr/lib/x86_64-linux-gnu/ibus/chime-ibus-engine \
             dbus-run-session -- linux/ibus/tests/run_ibus_e2e.sh
 
+  linux-settings:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install GTK4 / libadwaita build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake g++ pkg-config \
+            libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev unzip
+
+      - name: Build settings app and run unit tests
+        run: make settings-test
+
+      - name: Build settings Debian package
+        run: make linux-settings-deb
+
+      - name: Upload settings Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chime-settings-deb
+          path: dist/packages/chime-settings_*.deb
+
   linux-debs-coinstall:
     runs-on: ubuntu-24.04
-    needs: [linux-fcitx5, linux-ibus]
+    needs: [linux-fcitx5, linux-ibus, linux-settings]
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -170,7 +200,8 @@ jobs:
             fcitx5 fcitx5-chinese-addons ibus dbus
           sudo apt-get install -y --no-install-recommends \
             ./artifacts/chime-fcitx5-deb/chime-fcitx5_*.deb \
-            ./artifacts/chime-ibus-deb/chime-ibus_*.deb
+            ./artifacts/chime-ibus-deb/chime-ibus_*.deb \
+            ./artifacts/chime-settings-deb/chime-settings_*.deb
 
       - name: Verify installed package layout
         run: |
@@ -184,5 +215,9 @@ jobs:
           test -f /usr/share/ibus/chime/core.imedict
           test -f /usr/share/ibus/component/chime.xml
           grep -q '<exec>/usr/lib/x86_64-linux-gnu/ibus/chime-ibus-engine</exec>' /usr/share/ibus/component/chime.xml
+          test -x /usr/bin/chime-settings
+          test -f /usr/share/applications/app.tyrchen.chime.Settings.desktop
+          test -f /usr/share/pixmaps/chime.png
           dpkg -s chime-fcitx5 | grep -q 'Status: install ok installed'
           dpkg -s chime-ibus | grep -q 'Status: install ok installed'
+          dpkg -s chime-settings | grep -q 'Status: install ok installed'

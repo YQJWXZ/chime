@@ -55,7 +55,7 @@ else \
 fi
 endef
 
-.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask linux-core-dict fcitx5-build fcitx5-test fcitx5-e2e fcitx5-install fcitx5-clean ibus-build ibus-test ibus-e2e ibus-install ibus-clean linux-deb linux-ibus-deb clean
+.PHONY: build test test-portable lint fmt check-fast gate gate-fast release-gate replay-gate freeze-golden-voice verify-manifest swift-test build-models build-classics-corpus build-core-dict build-icons build-voice-pack eval bench bench-dev bench-test bench-dev-10k bench-test-10k bench-personal train-personal-lora swift-build macos-bundle macos-lite-bundle build-base-model-archive build-public-packs release-artifacts release-notarize install-macos ios-rust-ime ios-rust-voice ios-stage-dict ios-gen ios-build-sim ios-build-device paper paper-arxiv homebrew-cask linux-core-dict fcitx5-build fcitx5-test fcitx5-e2e fcitx5-install fcitx5-clean ibus-build ibus-test ibus-e2e ibus-install ibus-clean settings-build settings-test settings-install settings-clean linux-deb linux-ibus-deb linux-settings-deb clean
 
 build:
 	@cargo build --workspace --all-targets
@@ -588,6 +588,29 @@ ibus-clean:
 
 linux-ibus-deb:
 	@packaging/debian/build-ibus-deb.sh "$(DIST_DIR)/packages"
+
+SETTINGS_PREFIX ?= /usr
+
+settings-build:
+	@cmake -S linux/settings -B "$(CURDIR)/linux/settings/build" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX="$(SETTINGS_PREFIX)" \
+		-DCHIME_FFI_TARGET_DIR="$(CARGO_TARGET_DIR)"
+	@cmake --build "$(CURDIR)/linux/settings/build" --parallel
+
+settings-test: settings-build
+	@ctest --test-dir "$(CURDIR)/linux/settings/build" --output-on-failure
+
+settings-install:
+	@test -f "$(CURDIR)/linux/settings/build/cmake_install.cmake" || { \
+		echo "linux/settings/build is missing; run 'make settings-build' first" >&2; exit 1; }
+	@DESTDIR="$(DESTDIR)" cmake --install "$(CURDIR)/linux/settings/build"
+
+settings-clean:
+	@rm -rf "$(CURDIR)/linux/settings/build"
+
+linux-settings-deb:
+	@packaging/debian/build-settings-deb.sh "$(DIST_DIR)/packages"
 
 homebrew-cask:
 	@python3 tools/generate_homebrew_cask.py

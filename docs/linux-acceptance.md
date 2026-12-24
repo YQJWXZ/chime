@@ -154,7 +154,7 @@ variance on this laptop:
 Post-optimization real-model acceptance: Fcitx5 **17/17 checks passed** (dictation `1.42–1.58 s`,
 rewrite `11.20–13.30 s` across runs) and IBus **14/14 checks passed**. Results are still
 greedy/sampling-dependent where noted; this optimization improves latency without changing the
-portable CPU capability boundary (no in-app model downloader).
+portable CPU capability boundary (models can be installed with `packaging/linux/install-models.sh` or the optional GTK4 `chime-settings` app, see [`linux-settings.md`](linux-settings.md)).
 
 ### CPU rewrite prefix KV cache (2026-12-24)
 
@@ -309,9 +309,10 @@ preedit (Fcitx5 `Preview` event -> `showVoiceStatus`; IBus `Preview` event -> `s
      terminal apps, real PipeWire/ALSA microphone capture, desktop shortcut conflicts, and
      long-session memory/CPU behavior.
 
-3. **Model installation is now scripted** (`packaging/linux/install-models.sh`), but there is still
-   no settings GUI or in-app downloader. Rewrite requires the ~956 MB `Qwen3-1.7B-4bit` Hugging
-   Face base model plus the 16.6 MB LoRA.
+3. **Model installation is scripted** (`packaging/linux/install-models.sh`) or available from the
+   optional GTK4 `chime-settings` app (`docs/linux-settings.md`), which edits input/voice config
+   and downloads + SHA-256-verifies the three model packs. Rewrite requires the ~956 MB
+   `Qwen3-1.7B-4bit` Hugging Face base model plus the 16.6 MB LoRA.
 
 4. **Known CPU voice limitations remain**: live streaming `Partial` previews are implemented
    (background preview thread with cooperative cancellation), but there is no cross-preview

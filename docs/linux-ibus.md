@@ -236,9 +236,9 @@ CPU latency and the real-model acceptance report.
   fallback poll while work is pending. Missing/invalid bundles fall back to Stage-1.
 - **Voice dictation and selected-text rewrite (CPU backend)** — wired into IBus through the
   shared voice host; see [Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite).
-  Install packs with `packaging/linux/install-models.sh` (or copy them under
-  `${XDG_DATA_HOME}/chime/{neural,models/voice,models/rewrite}`); there is no in-app downloader
-  or settings GUI. CPU voice supports live streaming `Partial` previews
+  Install packs with `packaging/linux/install-models.sh` or the optional `chime-settings` GTK4
+  app ([`linux-settings.md`](linux-settings.md)); packs live under
+  `${XDG_DATA_HOME}/chime/{neural,models/voice,models/rewrite}`. CPU voice supports live streaming `Partial` previews
   (no cross-preview preview cache, `BI-12L` rescuer, or neural Pass-2 delivery yet;
   decoding-time hotword trie logit biasing and deterministic final polish are supported). Selected-text rewrite relies on the primary selection;
   apps that do not expose one require `CHIME_PRIMARY_SELECTION_CMD`.

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Chime Settings
+Name[zh_CN]=Chime 设置
+Comment=Configure Chime offline Pinyin IME and download optional voice models
+Comment[zh_CN]=配置 Chime 离线拼音输入法并下载可选的语音模型
+Exec=chime-settings
+Icon=chime
+Terminal=false
+Type=Application
+Categories=Settings;Utility;
+Keywords=Pinyin;IME;Chime;Voice;
+StartupNotify=true

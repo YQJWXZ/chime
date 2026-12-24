@@ -10,7 +10,8 @@ Qwen3-ASR engine** (`chime-compute-cpu` + `chime-voice`). The Fcitx5 addon now i
 **hold-to-talk voice dictation** and **selected-text voice rewrite** through the shared Linux
 voice host (`linux/common/src/chime_voice_host.{hpp,cpp}`), spawning the bundled
 `chime-voice-worker` / `chime-rewrite-worker` binaries. Model packs are not downloaded
-automatically and there is still no settings GUI; see
+automatically; an optional GTK4 settings window is described in
+[`linux-settings.md`](linux-settings.md); see
 [Voice dictation and selected-text rewrite](#voice-dictation-and-selected-text-rewrite) and
 [Known limitations](#known-limitations).
 
@@ -347,8 +348,9 @@ file, and `packaging/linux/README.md` documents the same setup.
   keys may still fail to replace the previous word.
 - **Surrounding context is best-effort**: synced through Fcitx5 when the client reports valid
   surrounding text; otherwise Chime tracks its own committed text.
-- **Config UI**: edit `~/.config/chime/config.toml` manually; there is no Chime settings window on
-  Linux.
+- **Config UI**: use the optional `chime-settings` GTK4 + libadwaita window
+  ([`linux-settings.md`](linux-settings.md), covers input/voice/model download) or edit
+  `~/.config/chime/config.toml` manually; there is no Fcitx5-native settings panel.
 - **IBus frontend**: a native IBus engine now covers stock Ubuntu/GNOME and other IBus desktops;
   see [`docs/linux-ibus.md`](linux-ibus.md). Only one input framework (Fcitx5 or IBus) should be
   active in a session at a time.
